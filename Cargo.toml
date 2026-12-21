@@ -1,0 +1,26 @@
+[package]
+name = "file-squeezer"
+version = "0.1.0"
+edition = "2021"
+description = "FileSqueezer - shrink Office and PDF files under a size limit by recompressing embedded pictures"
+license = "MIT"
+
+[[bin]]
+name = "FileSqueezer"
+path = "src/main.rs"
+
+[dependencies]
+eframe = "0.38"
+egui = "0.38"
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+lopdf = "0.48"
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+winapi = { version = "0.3", features = ["winhttp", "minwindef", "winnt"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
