@@ -19,6 +19,24 @@ const PAYLOAD_FILES: &[(&str, &str)] = &[
     ("FileSqueezer.msix", "../dist/FileSqueezer.msix"),
     ("FileSqueezer.ico", "../assets/FileSqueezer.ico"),
     ("FileSqueezer.cer", "../assets/windows/FileSqueezer.cer"),
+    // Sparse package assets resolved by Explorer relative to the external
+    // install location; without them the taskbar button shows a grey tile.
+    (
+        "Assets/Square44x44Logo.png",
+        "../assets/windows/sparse/Assets/Square44x44Logo.png",
+    ),
+    (
+        "Assets/Square150x150Logo.png",
+        "../assets/windows/sparse/Assets/Square150x150Logo.png",
+    ),
+    (
+        "Assets/Square310x310Logo.png",
+        "../assets/windows/sparse/Assets/Square310x310Logo.png",
+    ),
+    (
+        "Assets/StoreLogo.png",
+        "../assets/windows/sparse/Assets/StoreLogo.png",
+    ),
 ];
 
 fn main() {

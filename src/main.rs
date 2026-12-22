@@ -42,6 +42,328 @@ struct QueueItem {
     progress_label: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+enum Theme {
+    #[serde(rename = "light")]
+    Light,
+    #[serde(rename = "dark")]
+    Dark,
+    #[serde(rename = "midnight")]
+    Midnight,
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        Self::Light
+    }
+}
+
+impl Theme {
+    const ALL: [Theme; 3] = [Theme::Light, Theme::Dark, Theme::Midnight];
+
+    fn label(self) -> &'static str {
+        match self {
+            Theme::Light => "İşıqlı",
+            Theme::Dark => "Qaranlıq",
+            Theme::Midnight => "Gecə yarısı",
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Theme::Light => "Açıq, gündüz üçün standart görünüş.",
+            Theme::Dark => "Tünd boz-qara görünüş.",
+            Theme::Midnight => "Dərin tünd göy-qara gecə yarısı mövzusu.",
+        }
+    }
+
+    fn palette(self) -> Palette {
+        match self {
+            Theme::Light => Palette {
+                bg: egui::Color32::from_rgb(243, 246, 250),
+                card_fill: egui::Color32::WHITE,
+                card_border: egui::Color32::from_rgb(214, 220, 228),
+                item_fill: egui::Color32::from_rgb(248, 250, 252),
+                item_border: egui::Color32::from_rgb(224, 229, 235),
+                title: egui::Color32::from_rgb(24, 34, 48),
+                update_link: egui::Color32::from_rgb(20, 90, 150),
+                success: egui::Color32::from_rgb(0, 130, 78),
+                warning: egui::Color32::from_rgb(190, 90, 0),
+                error: egui::Color32::from_rgb(190, 60, 50),
+                running: egui::Color32::from_rgb(20, 90, 160),
+                primary_fill: egui::Color32::from_rgb(0, 125, 82),
+                danger_fill: egui::Color32::from_rgb(190, 60, 50),
+                text: egui::Color32::from_rgb(30, 38, 50),
+                weak_text: egui::Color32::from_rgb(110, 120, 135),
+                input_bg: egui::Color32::WHITE,
+                widget_fill: egui::Color32::from_rgb(234, 238, 244),
+                widget_hover: egui::Color32::from_rgb(222, 229, 238),
+                widget_active: egui::Color32::from_rgb(206, 216, 230),
+                widget_border: egui::Color32::from_rgb(190, 199, 212),
+                selection: egui::Color32::from_rgb(180, 208, 240),
+            },
+            Theme::Dark => Palette {
+                bg: egui::Color32::from_rgb(24, 26, 30),
+                card_fill: egui::Color32::from_rgb(34, 37, 43),
+                card_border: egui::Color32::from_rgb(62, 67, 76),
+                item_fill: egui::Color32::from_rgb(40, 44, 51),
+                item_border: egui::Color32::from_rgb(68, 74, 84),
+                title: egui::Color32::from_rgb(230, 235, 242),
+                update_link: egui::Color32::from_rgb(150, 205, 250),
+                success: egui::Color32::from_rgb(64, 190, 128),
+                warning: egui::Color32::from_rgb(235, 150, 70),
+                error: egui::Color32::from_rgb(235, 95, 85),
+                running: egui::Color32::from_rgb(105, 175, 250),
+                primary_fill: egui::Color32::from_rgb(0, 125, 82),
+                danger_fill: egui::Color32::from_rgb(190, 60, 50),
+                text: egui::Color32::from_rgb(228, 232, 240),
+                weak_text: egui::Color32::from_rgb(156, 164, 178),
+                input_bg: egui::Color32::from_rgb(27, 30, 36),
+                widget_fill: egui::Color32::from_rgb(45, 49, 57),
+                widget_hover: egui::Color32::from_rgb(56, 62, 72),
+                widget_active: egui::Color32::from_rgb(68, 76, 89),
+                widget_border: egui::Color32::from_rgb(78, 85, 97),
+                selection: egui::Color32::from_rgb(54, 96, 160),
+            },
+            Theme::Midnight => Palette {
+                bg: egui::Color32::from_rgb(9, 13, 27),
+                card_fill: egui::Color32::from_rgb(16, 23, 43),
+                card_border: egui::Color32::from_rgb(38, 52, 88),
+                item_fill: egui::Color32::from_rgb(22, 31, 56),
+                item_border: egui::Color32::from_rgb(46, 62, 104),
+                title: egui::Color32::from_rgb(226, 236, 255),
+                update_link: egui::Color32::from_rgb(132, 186, 255),
+                success: egui::Color32::from_rgb(70, 220, 165),
+                warning: egui::Color32::from_rgb(255, 184, 110),
+                error: egui::Color32::from_rgb(255, 112, 122),
+                running: egui::Color32::from_rgb(125, 165, 250),
+                primary_fill: egui::Color32::from_rgb(24, 128, 100),
+                danger_fill: egui::Color32::from_rgb(196, 58, 84),
+                text: egui::Color32::from_rgb(224, 234, 255),
+                weak_text: egui::Color32::from_rgb(140, 156, 192),
+                input_bg: egui::Color32::from_rgb(11, 17, 35),
+                widget_fill: egui::Color32::from_rgb(24, 33, 60),
+                widget_hover: egui::Color32::from_rgb(34, 47, 84),
+                widget_active: egui::Color32::from_rgb(46, 64, 114),
+                widget_border: egui::Color32::from_rgb(50, 66, 108),
+                selection: egui::Color32::from_rgb(64, 95, 200),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Palette {
+    bg: egui::Color32,
+    card_fill: egui::Color32,
+    card_border: egui::Color32,
+    item_fill: egui::Color32,
+    item_border: egui::Color32,
+    title: egui::Color32,
+    update_link: egui::Color32,
+    success: egui::Color32,
+    warning: egui::Color32,
+    error: egui::Color32,
+    running: egui::Color32,
+    primary_fill: egui::Color32,
+    danger_fill: egui::Color32,
+    text: egui::Color32,
+    weak_text: egui::Color32,
+    input_bg: egui::Color32,
+    widget_fill: egui::Color32,
+    widget_hover: egui::Color32,
+    widget_active: egui::Color32,
+    widget_border: egui::Color32,
+    selection: egui::Color32,
+}
+
+const ZOOM_PERCENTS: [u32; 4] = [90, 100, 110, 125];
+const SETTINGS_VERSION: u32 = 1;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PersistedSettings {
+    #[serde(default)]
+    theme: Theme,
+    #[serde(default = "default_zoom_percent")]
+    zoom_percent: u32,
+    #[serde(default = "default_settings_version")]
+    version: u32,
+}
+
+fn default_zoom_percent() -> u32 {
+    100
+}
+
+fn default_settings_version() -> u32 {
+    SETTINGS_VERSION
+}
+
+impl Default for PersistedSettings {
+    fn default() -> Self {
+        Self {
+            theme: Theme::Light,
+            zoom_percent: 100,
+            version: SETTINGS_VERSION,
+        }
+    }
+}
+
+fn settings_path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|base| {
+        PathBuf::from(base)
+            .join("FileSqueezer")
+            .join("settings.json")
+    })
+}
+
+fn load_settings() -> PersistedSettings {
+    let Some(path) = settings_path() else {
+        return PersistedSettings::default();
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return PersistedSettings::default();
+    };
+    let mut settings: PersistedSettings = serde_json::from_str(&text).unwrap_or_default();
+    if !ZOOM_PERCENTS.contains(&settings.zoom_percent) {
+        settings.zoom_percent = 100;
+    }
+    settings
+}
+
+fn save_settings(theme: Theme, zoom_percent: u32) {
+    let Some(path) = settings_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let settings = PersistedSettings {
+        theme,
+        zoom_percent,
+        version: SETTINGS_VERSION,
+    };
+    if let Ok(text) = serde_json::to_string_pretty(&settings) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+fn theme_visuals(theme: Theme) -> egui::Visuals {
+    let p = theme.palette();
+    let mut visuals = match theme {
+        Theme::Light => egui::Visuals::light(),
+        Theme::Dark | Theme::Midnight => egui::Visuals::dark(),
+    };
+    if theme != Theme::Light {
+        visuals.panel_fill = p.bg;
+        visuals.window_fill = p.card_fill;
+        visuals.window_stroke = egui::Stroke::new(1.0, p.card_border);
+        visuals.faint_bg_color = p.item_fill;
+        visuals.extreme_bg_color = p.input_bg;
+        visuals.text_edit_bg_color = Some(p.input_bg);
+        visuals.selection.bg_fill = p.selection;
+        visuals.selection.stroke = egui::Stroke::new(1.0, p.text);
+        visuals.hyperlink_color = p.update_link;
+        visuals.warn_fg_color = p.warning;
+        visuals.error_fg_color = p.error;
+        visuals.weak_text_color = Some(p.weak_text);
+        visuals.widgets.noninteractive.bg_fill = p.card_fill;
+        visuals.widgets.noninteractive.weak_bg_fill = p.card_fill;
+        visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, p.card_border);
+        visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, p.text);
+        visuals.widgets.inactive.bg_fill = p.widget_fill;
+        visuals.widgets.inactive.weak_bg_fill = p.widget_fill;
+        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, p.widget_border);
+        visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, p.text);
+        visuals.widgets.hovered.bg_fill = p.widget_hover;
+        visuals.widgets.hovered.weak_bg_fill = p.widget_hover;
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, p.running);
+        visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
+        visuals.widgets.active.bg_fill = p.widget_active;
+        visuals.widgets.active.weak_bg_fill = p.widget_active;
+        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, p.running);
+        visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
+        visuals.widgets.open.bg_fill = p.widget_hover;
+        visuals.widgets.open.weak_bg_fill = p.widget_hover;
+        visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, p.running);
+        visuals.widgets.open.fg_stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
+    }
+    visuals
+}
+
+fn apply_theme(ctx: &egui::Context, theme: Theme) {
+    let visuals = theme_visuals(theme);
+    let preference = match theme {
+        Theme::Light => egui::ThemePreference::Light,
+        Theme::Dark | Theme::Midnight => egui::ThemePreference::Dark,
+    };
+    ctx.set_theme(preference);
+    ctx.set_visuals_of(egui::Theme::Light, visuals.clone());
+    ctx.set_visuals_of(egui::Theme::Dark, visuals);
+}
+
+fn common_parent<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Option<PathBuf> {
+    let mut iter = paths.into_iter();
+    let first = iter.next()?;
+    let first_parent = first
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let first_key =
+        std::fs::canonicalize(first_parent).unwrap_or_else(|_| first_parent.to_path_buf());
+    for path in iter {
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let key = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+        if key != first_key {
+            return None;
+        }
+    }
+    Some(first_parent.to_path_buf())
+}
+
+/// Creates the next free `Sıxılmış fayllar`, `Sıxılmış fayllar_1`, ... folder
+/// in `parent` and returns its path.
+fn create_result_subfolder(parent: &Path) -> Result<PathBuf, String> {
+    let base = "Sıxılmış fayllar";
+    let mut number = 0u32;
+    loop {
+        let name = if number == 0 {
+            base.to_string()
+        } else {
+            format!("{base}_{number}")
+        };
+        let candidate = parent.join(&name);
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                number = number.saturating_add(1);
+                if number == u32::MAX {
+                    return Err("Sərbəst qovluq adı tapılmadı.".to_string());
+                }
+            }
+            Err(error) => {
+                return Err(format!(
+                    "{} qovluğu yaradıla bilmədi: {error}",
+                    candidate.display()
+                ));
+            }
+        }
+    }
+}
+
+fn finish_folder_after_run(folder: Option<PathBuf>, completed: usize) {
+    let Some(folder) = folder else {
+        return;
+    };
+    if completed > 0 {
+        open_in_explorer(&folder, false);
+    } else {
+        let _ = std::fs::remove_dir(&folder);
+    }
+}
+
 struct Startup {
     files: Vec<PathBuf>,
     auto_start: bool,
@@ -84,6 +406,10 @@ struct FileSqueezerApp {
     current_label: String,
     cancel_flag: Arc<AtomicBool>,
     taskbar_icon_applied: bool,
+    theme: Theme,
+    zoom_percent: u32,
+    settings_open: bool,
+    open_folder_after_run: Option<PathBuf>,
     status: String,
     status_error: bool,
     status_warn: bool,
@@ -97,7 +423,10 @@ struct FileSqueezerApp {
 impl FileSqueezerApp {
     fn new(cc: &eframe::CreationContext<'_>, startup: Startup) -> Self {
         install_segoe_ui_fonts(&cc.egui_ctx);
-        cc.egui_ctx.set_visuals(egui::Visuals::light());
+        let settings = load_settings();
+        apply_theme(&cc.egui_ctx, settings.theme);
+        cc.egui_ctx
+            .set_zoom_factor(settings.zoom_percent as f32 / 100.0);
         cc.egui_ctx.all_styles_mut(|style| {
             style.spacing.item_spacing = egui::vec2(5.0, 5.0);
             style.spacing.button_padding = egui::vec2(8.0, 3.0);
@@ -130,6 +459,10 @@ impl FileSqueezerApp {
             current_label: String::new(),
             cancel_flag: Arc::new(AtomicBool::new(false)),
             taskbar_icon_applied: false,
+            theme: settings.theme,
+            zoom_percent: settings.zoom_percent,
+            settings_open: false,
+            open_folder_after_run: None,
             status: String::new(),
             status_error: false,
             status_warn: false,
@@ -245,7 +578,7 @@ impl FileSqueezerApp {
             self.set_status("Əvvəlcə Office və ya PDF faylı əlavə edin.", true, false);
             return;
         }
-        let output_dir = {
+        let explicit_output = {
             let text = self.output_dir.trim();
             if text.is_empty() {
                 None
@@ -289,6 +622,33 @@ impl FileSqueezerApp {
                 item.progress_label.clear();
             }
         }
+
+        // When several files are squeezed without an explicit output folder,
+        // collect them in a fresh "Sıxılmış fayllar" (then `_1`, `_2`, ...)
+        // subfolder next to the sources and open it when the run finishes.
+        let mut open_folder: Option<PathBuf> = None;
+        let output_dir = if let Some(dir) = explicit_output {
+            Some(dir)
+        } else if jobs.len() > 1 {
+            let paths: Vec<&Path> = jobs.iter().map(|(_, path)| path.as_path()).collect();
+            if let Some(parent) = common_parent(paths) {
+                match create_result_subfolder(&parent) {
+                    Ok(folder) => {
+                        open_folder = Some(folder.clone());
+                        Some(folder)
+                    }
+                    Err(error) => {
+                        self.set_status(error, true, false);
+                        return;
+                    }
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        self.open_folder_after_run = open_folder;
 
         let options = squeeze::Options {
             target_mb: self.target_mb,
@@ -509,6 +869,7 @@ impl FileSqueezerApp {
                     self.cancel_flag.store(false, Ordering::SeqCst);
                     self.current_fraction = 0.0;
                     self.current_label.clear();
+                    let open_folder = self.open_folder_after_run.take();
                     if cancelled {
                         let done = self
                             .queue
@@ -516,6 +877,11 @@ impl FileSqueezerApp {
                             .filter(|item| {
                                 item.state == ItemState::Done || item.state == ItemState::Failed
                             })
+                            .count();
+                        let completed = self
+                            .queue
+                            .iter()
+                            .filter(|item| item.state == ItemState::Done)
                             .count();
                         let pending = self
                             .queue
@@ -530,6 +896,7 @@ impl FileSqueezerApp {
                                 done, pending
                             )
                         };
+                        finish_folder_after_run(open_folder, completed);
                         self.set_status(text, false, true);
                         continue;
                     }
@@ -555,6 +922,7 @@ impl FileSqueezerApp {
                                     .unwrap_or(false)
                         })
                         .count();
+                    finish_folder_after_run(open_folder, successes);
                     self.finish_run_status(failures, below_target, successes);
                 }
                 Msg::UpdateChecked(result) => {
@@ -615,15 +983,8 @@ impl FileSqueezerApp {
     }
 
     fn card(&mut self, ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut Self, &mut egui::Ui)) {
-        let dark = ui.visuals().dark_mode;
-        let (fill, border) = if dark {
-            (
-                egui::Color32::from_rgb(34, 37, 43),
-                egui::Color32::from_rgb(62, 67, 76),
-            )
-        } else {
-            (egui::Color32::WHITE, egui::Color32::from_rgb(214, 220, 228))
-        };
+        let p = self.theme.palette();
+        let (fill, border) = (p.card_fill, p.card_border);
         egui::Frame::new()
             .fill(fill)
             .stroke(egui::Stroke::new(1.0, border))
@@ -659,12 +1020,8 @@ impl FileSqueezerApp {
         let Some(release) = self.update_release.clone() else {
             return;
         };
-        let dark = ui.visuals().dark_mode;
-        let text_color = if dark {
-            egui::Color32::from_rgb(150, 205, 250)
-        } else {
-            egui::Color32::from_rgb(20, 90, 150)
-        };
+        let p = self.theme.palette();
+        let text_color = p.update_link;
         ui.horizontal_wrapped(|ui| {
             ui.label(
                 egui::RichText::new(format!(
@@ -686,7 +1043,7 @@ impl FileSqueezerApp {
                             .strong()
                             .color(egui::Color32::WHITE),
                     )
-                    .fill(egui::Color32::from_rgb(0, 125, 82)),
+                    .fill(p.primary_fill),
                 )
                 .clicked()
             {
@@ -701,12 +1058,14 @@ impl FileSqueezerApp {
         });
     }
 
-    fn header(&self, ui: &mut egui::Ui) {
+    fn header(&mut self, ui: &mut egui::Ui) {
+        let p = self.theme.palette();
+        let logo_id = self.logo.as_ref().map(|logo| logo.id());
         ui.horizontal(|ui| {
-            if let Some(logo) = &self.logo {
+            if let Some(logo_id) = logo_id {
                 ui.add(
                     egui::Image::new(egui::load::SizedTexture::new(
-                        logo.id(),
+                        logo_id,
                         egui::vec2(38.0, 38.0),
                     ))
                     .fit_to_exact_size(egui::vec2(38.0, 38.0)),
@@ -714,16 +1073,26 @@ impl FileSqueezerApp {
                 ui.add_space(3.0);
             }
             ui.vertical(|ui| {
-                ui.label(
-                    egui::RichText::new("FileSqueezer")
-                        .size(21.0)
-                        .strong()
-                        .color(if ui.visuals().dark_mode {
-                            egui::Color32::from_rgb(230, 235, 242)
-                        } else {
-                            egui::Color32::from_rgb(24, 34, 48)
-                        }),
-                );
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("FileSqueezer")
+                            .size(21.0)
+                            .strong()
+                            .color(p.title),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .selectable_label(
+                                self.settings_open,
+                                egui::RichText::new("Görünüş").strong(),
+                            )
+                            .on_hover_text("Mövzu və interfeys ölçüsü ayarları")
+                            .clicked()
+                        {
+                            self.settings_open = !self.settings_open;
+                        }
+                    });
+                });
                 ui.label(
                     egui::RichText::new(
                         "Office (.xlsx, .docx, .pptx) və PDF fayllarını ölçü limitinə sıxır. \
@@ -740,6 +1109,7 @@ impl FileSqueezerApp {
     fn files_card(&mut self, ui: &mut egui::Ui) {
         let supported = squeeze::SUPPORTED_EXTENSIONS.join(", ");
         self.card(ui, "Fayllar", |app, ui| {
+            let p = app.theme.palette();
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .add_enabled(!app.busy, egui::Button::new("Fayl əlavə et..."))
@@ -798,18 +1168,7 @@ impl FileSqueezerApp {
                     let count = app.queue.len();
                     for index in 0..count {
                         let item = &app.queue[index];
-                        let dark = ui.visuals().dark_mode;
-                        let (fill, border) = if dark {
-                            (
-                                egui::Color32::from_rgb(40, 44, 51),
-                                egui::Color32::from_rgb(68, 74, 84),
-                            )
-                        } else {
-                            (
-                                egui::Color32::from_rgb(248, 250, 252),
-                                egui::Color32::from_rgb(224, 229, 235),
-                            )
-                        };
+                        let (fill, border) = (p.item_fill, p.item_border);
                         egui::Frame::new()
                             .fill(fill)
                             .stroke(egui::Stroke::new(1.0, border))
@@ -825,7 +1184,7 @@ impl FileSqueezerApp {
                                 ui.horizontal(|ui| {
                                     let (badge, color) = match item.state {
                                         ItemState::Pending => ("Gözləyir", ui.visuals().weak_text_color()),
-                                        ItemState::Running => ("Sıxılır...", egui::Color32::from_rgb(20, 90, 160)),
+                                        ItemState::Running => ("Sıxılır...", p.running),
                                         ItemState::Done => {
                                             let reached = item
                                                 .report
@@ -833,12 +1192,12 @@ impl FileSqueezerApp {
                                                 .map(|report| report.under_target())
                                                 .unwrap_or(false);
                                             if reached {
-                                                ("Hazır", egui::Color32::from_rgb(0, 130, 78))
+                                                ("Hazır", p.success)
                                             } else {
-                                                ("Maksimum sıxıldı", egui::Color32::from_rgb(190, 90, 0))
+                                                ("Maksimum sıxıldı", p.warning)
                                             }
                                         }
-                                        ItemState::Failed => ("Xəta", egui::Color32::from_rgb(190, 60, 50)),
+                                        ItemState::Failed => ("Xəta", p.error),
                                     };
                                     ui.label(egui::RichText::new(badge).strong().color(color));
                                     ui.label(egui::RichText::new(name).strong());
@@ -904,7 +1263,7 @@ impl FileSqueezerApp {
                                                     .unwrap_or("Naməlum xəta"),
                                             )
                                             .small()
-                                            .color(egui::Color32::from_rgb(190, 60, 50)),
+                                            .color(p.error),
                                         );
                                     }
                                     ItemState::Running => {
@@ -961,7 +1320,7 @@ impl FileSqueezerApp {
                 ui.add(
                     egui::TextEdit::singleline(&mut app.output_dir)
                         .desired_width(width)
-                        .hint_text("boşdursa, mənbə faylın yanı"),
+                        .hint_text("boşdursa: bir fayl yanında, bir neçəsi \"Sıxılmış fayllar\" qovluğunda"),
                 );
                 if ui
                     .add_enabled(!app.busy, egui::Button::new("Qovluq seç..."))
@@ -989,7 +1348,7 @@ impl FileSqueezerApp {
                         .suffix(" MB"),
                 );
                 ui.label(
-                    egui::RichText::new("Hər faylın yanında <ad>_1, <ad>_2, ... yeni nüsxə yazılır.")
+                    egui::RichText::new("Çıxış faylı həmişə <ad>_1, <ad>_2, ... adı ilə yazılır.")
                         .small(),
                 );
             });
@@ -1001,6 +1360,69 @@ impl FileSqueezerApp {
                 .weak(),
             );
         });
+    }
+
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        if !self.settings_open {
+            return;
+        }
+        let mut open = self.settings_open;
+        let mut new_theme: Option<Theme> = None;
+        let mut new_zoom: Option<u32> = None;
+        egui::Window::new("Görünüş ayarları")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(300.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new("Mövzu").strong());
+                ui.add_space(2.0);
+                for theme in Theme::ALL {
+                    if ui
+                        .selectable_value(&mut self.theme, theme, theme.label())
+                        .changed()
+                    {
+                        new_theme = Some(theme);
+                    }
+                    ui.label(egui::RichText::new(theme.description()).small().weak());
+                    ui.add_space(2.0);
+                }
+                ui.add_space(2.0);
+                ui.separator();
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("İnterfeys ölçüsü").strong());
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    for percent in ZOOM_PERCENTS {
+                        let label = format!("{percent}%");
+                        if ui
+                            .selectable_value(&mut self.zoom_percent, percent, label)
+                            .changed()
+                        {
+                            new_zoom = Some(percent);
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new("Dəyişiklik dərhal tətbiq olunur və yadda saxlanılır.")
+                        .small()
+                        .weak(),
+                );
+            });
+        self.settings_open = open;
+        if let Some(theme) = new_theme {
+            apply_theme(ctx, theme);
+            save_settings(self.theme, self.zoom_percent);
+            ctx.request_repaint();
+        }
+        if let Some(percent) = new_zoom {
+            self.zoom_percent = percent;
+            ctx.set_zoom_factor(percent as f32 / 100.0);
+            save_settings(self.theme, self.zoom_percent);
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -1029,12 +1451,8 @@ impl eframe::App for FileSqueezerApp {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
 
-        let dark = ui.visuals().dark_mode;
-        let bg = if dark {
-            egui::Color32::from_rgb(24, 26, 30)
-        } else {
-            egui::Color32::from_rgb(243, 246, 250)
-        };
+        let p = self.theme.palette();
+        let bg = p.bg;
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
@@ -1075,7 +1493,7 @@ impl eframe::App for FileSqueezerApp {
                             .fill(if self.busy {
                                 egui::Color32::from_gray(130)
                             } else {
-                                egui::Color32::from_rgb(0, 125, 82)
+                                p.primary_fill
                             })
                             .min_size(egui::vec2(145.0, 34.0));
                             if ui.add_enabled(!self.busy, button).clicked() {
@@ -1096,7 +1514,7 @@ impl eframe::App for FileSqueezerApp {
                                     .color(egui::Color32::WHITE),
                             )
                             .fill(if cancel_enabled {
-                                egui::Color32::from_rgb(190, 60, 50)
+                                p.danger_fill
                             } else {
                                 egui::Color32::from_gray(130)
                             })
@@ -1139,13 +1557,13 @@ impl eframe::App for FileSqueezerApp {
                         if !self.status.is_empty() {
                             ui.add_space(3.0);
                             let color = if self.status_error {
-                                egui::Color32::from_rgb(190, 60, 50)
+                                p.error
                             } else if self.status_warn {
-                                egui::Color32::from_rgb(190, 90, 0)
+                                p.warning
                             } else if self.busy {
                                 ui.visuals().weak_text_color()
                             } else {
-                                egui::Color32::from_rgb(0, 130, 78)
+                                p.success
                             };
                             ui.label(egui::RichText::new(&self.status).color(color));
                         }
@@ -1195,6 +1613,8 @@ impl eframe::App for FileSqueezerApp {
                         self.update_status_line(ui);
                     });
             });
+
+        self.settings_window(&ctx);
 
         let hovering = ctx.input(|input| !input.raw.hovered_files.is_empty());
         if hovering {
@@ -1355,4 +1775,82 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| Ok(Box::new(FileSqueezerApp::new(cc, startup)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "filesqueezer-test-{name}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn subfolder_names_increment() {
+        let dir = temp_dir("subfolder");
+        let first = create_result_subfolder(&dir).unwrap();
+        let second = create_result_subfolder(&dir).unwrap();
+        let third = create_result_subfolder(&dir).unwrap();
+        assert_eq!(
+            first.file_name().unwrap().to_string_lossy(),
+            "Sıxılmış fayllar"
+        );
+        assert_eq!(
+            second.file_name().unwrap().to_string_lossy(),
+            "Sıxılmış fayllar_1"
+        );
+        assert_eq!(
+            third.file_name().unwrap().to_string_lossy(),
+            "Sıxılmış fayllar_2"
+        );
+        assert!(first.is_dir() && second.is_dir() && third.is_dir());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn common_parent_matches_shared_folder() {
+        let dir = temp_dir("common");
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let a = dir.join("a.docx");
+        let b = dir.join("b.docx");
+        let c = sub.join("c.docx");
+        let shared = common_parent([a.as_path(), b.as_path()]).unwrap();
+        assert_eq!(
+            std::fs::canonicalize(shared).unwrap(),
+            std::fs::canonicalize(&dir).unwrap()
+        );
+        assert!(common_parent([a.as_path(), c.as_path()]).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn theme_and_settings_roundtrip() {
+        let settings = PersistedSettings {
+            theme: Theme::Midnight,
+            zoom_percent: 110,
+            version: SETTINGS_VERSION,
+        };
+        let text = serde_json::to_string(&settings).unwrap();
+        let parsed: PersistedSettings = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed.theme, Theme::Midnight);
+        assert_eq!(parsed.zoom_percent, 110);
+        assert_eq!(
+            Theme::ALL.map(Theme::label),
+            ["İşıqlı", "Qaranlıq", "Gecə yarısı"]
+        );
+        let old: PersistedSettings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert_eq!(old.zoom_percent, 100);
+        let midnight = Theme::Midnight.palette();
+        assert!(midnight.bg.r() < 20 && midnight.bg.b() > midnight.bg.r());
+    }
 }

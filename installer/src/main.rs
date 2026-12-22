@@ -5,7 +5,7 @@
 //! public signing certificate.  Running it installs everything per user
 //! under `%LOCALAPPDATA%\Programs\FileSqueezer`:
 //!
-//! * extracts the files,
+//! * extracts the files (including the taskbar logo assets under `Assets\`),
 //! * trusts the embedded certificate in the user and machine TrustedPeople
 //!   (and Root) stores so the signed sparse package is accepted,
 //! * registers the signed sparse MSIX package with its external location
@@ -369,6 +369,10 @@ fn write_uninstall_entry(dir: &Path) -> Result<(), String> {
         "FileSqueezer.msix",
         "FileSqueezer.ico",
         "FileSqueezer.cer",
+        "Assets/Square44x44Logo.png",
+        "Assets/Square150x150Logo.png",
+        "Assets/Square310x310Logo.png",
+        "Assets/StoreLogo.png",
         SETUP_EXE,
     ] {
         if let Ok(metadata) = fs::metadata(dir.join(name)) {
