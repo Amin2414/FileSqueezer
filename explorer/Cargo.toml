@@ -1,0 +1,16 @@
+[package]
+name = "filesqueezer-explorer"
+version = "0.2.0"
+edition = "2021"
+description = "FileSqueezer Explorer context menu command (IExplorerCommand)"
+license = "MIT"
+
+[lib]
+name = "FileSqueezerExplorer"
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"

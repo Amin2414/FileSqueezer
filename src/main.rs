@@ -1,6 +1,6 @@
 //! FileSqueezer - shrink Office and PDF files under a size limit by
 //! recompressing the pictures already inside them. The original file is never
-//! modified; a new `*_squeezed` copy is written next to it.
+//! modified; a new `<stem>_1.<ext>` copy is written next to it.
 
 #![windows_subsystem = "windows"]
 
@@ -15,23 +15,69 @@ use std::time::Duration;
 use eframe::egui;
 
 enum Msg {
-    SqueezeDone(Result<squeeze::Report, String>),
+    ItemStarted(usize),
+    ItemDone(usize, Result<squeeze::Report, String>),
+    AllDone,
     UpdateChecked(Result<Option<update::Release>, String>),
     UpdateReady(Result<PathBuf, String>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ItemState {
+    Pending,
+    Running,
+    Done,
+    Failed,
+}
+
+struct QueueItem {
+    path: PathBuf,
+    state: ItemState,
+    report: Option<squeeze::Report>,
+    error: Option<String>,
+}
+
+struct Startup {
+    files: Vec<PathBuf>,
+    auto_start: bool,
+}
+
+fn parse_startup() -> Startup {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let mut files = Vec::new();
+    let mut squeeze_flag = false;
+    for arg in &args {
+        let text = arg.to_string_lossy();
+        if text.eq_ignore_ascii_case("--squeeze") || text.eq_ignore_ascii_case("/squeeze") {
+            squeeze_flag = true;
+            continue;
+        }
+        if text.starts_with('-') || text.starts_with('/') {
+            continue;
+        }
+        let path = PathBuf::from(arg);
+        if path.is_file() && squeeze::is_supported(&path) {
+            files.push(path);
+        }
+    }
+    let auto_start = squeeze_flag && !files.is_empty();
+    Startup { files, auto_start }
 }
 
 struct FileSqueezerApp {
     ctx: egui::Context,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
-    input: String,
+    logo: Option<egui::TextureHandle>,
+    queue: Vec<QueueItem>,
     output_dir: String,
     target_mb: f64,
-    allow_resize: bool,
     busy: bool,
+    total: usize,
+    finished: usize,
     status: String,
     status_error: bool,
-    report: Option<squeeze::Report>,
+    status_warn: bool,
     update_release: Option<update::Release>,
     update_checking: bool,
     update_downloading: bool,
@@ -40,7 +86,7 @@ struct FileSqueezerApp {
 }
 
 impl FileSqueezerApp {
-    fn new(cc: &eframe::CreationContext<'_>, startup_file: Option<PathBuf>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, startup: Startup) -> Self {
         install_segoe_ui_fonts(&cc.egui_ctx);
         cc.egui_ctx.set_visuals(egui::Visuals::light());
         cc.egui_ctx.all_styles_mut(|style| {
@@ -48,53 +94,110 @@ impl FileSqueezerApp {
             style.spacing.button_padding = egui::vec2(12.0, 6.0);
         });
         update::cleanup_downloads();
+
+        let logo = image::load_from_memory(include_bytes!("../assets/FileSqueezer.png"))
+            .ok()
+            .map(|image| {
+                let rgba = image.to_rgba8();
+                let size = [rgba.width() as usize, rgba.height() as usize];
+                let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                cc.egui_ctx
+                    .load_texture("filesqueezer-logo", color, egui::TextureOptions::LINEAR)
+            });
+
         let (tx, rx) = channel();
         let mut app = Self {
             ctx: cc.egui_ctx.clone(),
             tx,
             rx,
-            input: String::new(),
+            logo,
+            queue: Vec::new(),
             output_dir: String::new(),
             target_mb: squeeze::DEFAULT_TARGET_MB,
-            allow_resize: false,
             busy: false,
+            total: 0,
+            finished: 0,
             status: String::new(),
             status_error: false,
-            report: None,
+            status_warn: false,
             update_release: None,
             update_checking: false,
             update_downloading: false,
             update_note: None,
             update_note_error: false,
         };
-        if let Some(path) = startup_file {
-            app.set_input(path);
+        app.add_files(startup.files);
+        if startup.auto_start {
+            app.start_queue();
         }
         app.start_update_check();
         app
     }
 
-    fn set_input(&mut self, path: PathBuf) {
-        self.input = path.to_string_lossy().to_string();
-        self.report = None;
-        self.status_error = false;
-        if squeeze::is_supported(&path) {
-            self.status = format!(
-                "Sıxmağa hazırdır: {}. Faylın orijinalı dəyişdirilmir, yanında *_squeezed nüsxəsi yaradılacaq.",
-                path.display()
+    fn set_status(&mut self, text: impl Into<String>, error: bool, warn: bool) {
+        self.status = text.into();
+        self.status_error = error;
+        self.status_warn = warn;
+    }
+
+    fn add_files(&mut self, paths: Vec<PathBuf>) {
+        let mut added = 0usize;
+        let mut unsupported: Vec<String> = Vec::new();
+        let mut missing = 0usize;
+        for path in paths {
+            if !path.is_file() {
+                missing += 1;
+                continue;
+            }
+            if !squeeze::is_supported(&path) {
+                let name = path
+                    .file_name()
+                    .map(|value| value.to_string_lossy().to_string())
+                    .unwrap_or_else(|| path.display().to_string());
+                unsupported.push(name);
+                continue;
+            }
+            if self.queue.iter().any(|item| item.path == path) {
+                continue;
+            }
+            self.queue.push(QueueItem {
+                path,
+                state: ItemState::Pending,
+                report: None,
+                error: None,
+            });
+            added += 1;
+        }
+        if added > 0 {
+            if !self.busy {
+                self.set_status(
+                    format!(
+                        "{} fayl növbəyə əlavə edildi. Sıxmaq üçün \"Sıx\" düyməsini basın.",
+                        added
+                    ),
+                    false,
+                    false,
+                );
+            }
+        }
+        if !unsupported.is_empty() {
+            self.set_status(
+                format!(
+                    "Dəstəklənməyən fayl növü: {}. Dəstəklənənlər: {}",
+                    unsupported.join(", "),
+                    squeeze::SUPPORTED_EXTENSIONS.join(", ")
+                ),
+                true,
+                false,
             );
-        } else {
-            self.status_error = true;
-            self.status = format!(
-                "Dəstəklənməyən fayl növü. Dəstəklənənlər: {}",
-                squeeze::SUPPORTED_EXTENSIONS.join(", ")
-            );
+        } else if missing > 0 && added == 0 {
+            self.set_status("Seçilmiş fayl tapılmadı.", true, false);
         }
     }
 
-    fn choose_input(&mut self) {
+    fn choose_files(&mut self) {
         let dialog = rfd::FileDialog::new()
-            .set_title("Sıxılacaq faylı seçin")
+            .set_title("Sıxılacaq faylları seçin")
             .add_filter(
                 "Office və PDF",
                 &[
@@ -103,8 +206,8 @@ impl FileSqueezerApp {
                 ],
             )
             .add_filter("Bütün fayllar", &["*"]);
-        if let Some(path) = dialog.pick_file() {
-            self.set_input(path);
+        if let Some(paths) = dialog.pick_files() {
+            self.add_files(paths);
         }
     }
 
@@ -119,23 +222,12 @@ impl FileSqueezerApp {
         }
     }
 
-    fn run_squeeze(&mut self) {
+    fn start_queue(&mut self) {
         if self.busy {
             return;
         }
-        let input = PathBuf::from(self.input.trim());
-        if !input.is_file() {
-            self.status_error = true;
-            self.status = "Əvvəlcə mövcud Office və ya PDF faylı seçin.".to_string();
-            return;
-        }
-        if !squeeze::is_supported(&input) {
-            self.status_error = true;
-            self.status = format!(
-                "Dəstəklənməyən fayl növü .{}. Dəstəklənənlər: {}",
-                squeeze::extension(&input),
-                squeeze::SUPPORTED_EXTENSIONS.join(", ")
-            );
+        if self.queue.is_empty() {
+            self.set_status("Əvvəlcə Office və ya PDF faylı əlavə edin.", true, false);
             return;
         }
         let output_dir = {
@@ -145,30 +237,65 @@ impl FileSqueezerApp {
             } else {
                 let dir = PathBuf::from(text);
                 if !dir.is_dir() {
-                    self.status_error = true;
-                    self.status = "Mövcud çıxış qovluğu seçin.".to_string();
+                    self.set_status("Mövcud çıxış qovluğu seçin.", true, false);
                     return;
                 }
                 Some(dir)
             }
         };
+
+        let mut jobs: Vec<(usize, PathBuf)> = Vec::new();
+        for (index, item) in self.queue.iter().enumerate() {
+            if item.state == ItemState::Pending {
+                jobs.push((index, item.path.clone()));
+            }
+        }
+        if jobs.is_empty() {
+            // Every item already finished: run the whole queue again. The
+            // outputs get fresh `_2`, `_3`, ... suffixes and nothing is
+            // overwritten.
+            for item in &mut self.queue {
+                item.state = ItemState::Pending;
+                item.report = None;
+                item.error = None;
+            }
+            for (index, item) in self.queue.iter().enumerate() {
+                jobs.push((index, item.path.clone()));
+            }
+        } else {
+            for (index, _) in &jobs {
+                self.queue[*index].state = ItemState::Pending;
+                self.queue[*index].report = None;
+                self.queue[*index].error = None;
+            }
+        }
+
         let options = squeeze::Options {
             target_mb: self.target_mb,
-            allow_resize: self.allow_resize,
         };
         self.busy = true;
-        self.status_error = false;
-        self.report = None;
-        self.status = format!(
-            "{} faylı {} MB hədəfinə sıxılır...",
-            input.display(),
-            format!("{:.1}", options.target_mb)
+        self.total = jobs.len();
+        self.finished = 0;
+        self.set_status(
+            format!(
+                "{} fayl {} MB hədəfinə sıxılır...",
+                jobs.len(),
+                format!("{:.1}", options.target_mb)
+            ),
+            false,
+            false,
         );
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let result = squeeze::squeeze_file(&input, output_dir.as_deref(), &options);
-            let _ = tx.send(Msg::SqueezeDone(result));
+            for (index, path) in jobs {
+                let _ = tx.send(Msg::ItemStarted(index));
+                ctx.request_repaint();
+                let result = squeeze::squeeze_file(&path, output_dir.as_deref(), &options);
+                let _ = tx.send(Msg::ItemDone(index, result));
+                ctx.request_repaint();
+            }
+            let _ = tx.send(Msg::AllDone);
             ctx.request_repaint();
         });
     }
@@ -214,27 +341,95 @@ impl FileSqueezerApp {
         });
     }
 
+    fn finish_run_status(&mut self, failures: usize, below_target: usize, successes: usize) {
+        if failures > 0 {
+            self.set_status(
+                format!(
+                    "{} fayl sıxılmadı. Xəta səbəbləri siyahıda göstərilib.",
+                    failures
+                ),
+                true,
+                false,
+            );
+        } else if below_target > 0 {
+            self.set_status(
+                format!(
+                    "Sıxma tamamlandı. {} faylda hədəfə çatmaq mümkün olmadı; mümkün olan ən kiçik nəticə yazıldı.",
+                    below_target
+                ),
+                false,
+                true,
+            );
+        } else if successes > 0 {
+            self.set_status(
+                format!("Sıxma tamamlandı. {} fayl hədəf ölçüsünə çatdı.", successes),
+                false,
+                false,
+            );
+        }
+    }
+
     fn handle_messages(&mut self) {
         while let Ok(message) = self.rx.try_recv() {
             match message {
-                Msg::SqueezeDone(result) => {
-                    self.busy = false;
-                    match result {
-                        Ok(report) => {
-                            let under = report.under_target();
-                            self.report = Some(report);
-                            self.status_error = !under;
-                            self.status = if under {
-                                "Sıxma tamamlandı, hədəfə çatıldı.".to_string()
-                            } else {
-                                "Sıxma tamamlandı, lakin hədəf ölçüyə çatılmadı. Daha böyük şəkillərin ölçüsünü kiçiltməyi yoxlayın.".to_string()
-                            };
-                        }
-                        Err(error) => {
-                            self.status_error = true;
-                            self.status = format!("Xəta: {}", error);
+                Msg::ItemStarted(index) => {
+                    if let Some(item) = self.queue.get_mut(index) {
+                        item.state = ItemState::Running;
+                        let name = item
+                            .path
+                            .file_name()
+                            .map(|value| value.to_string_lossy().to_string())
+                            .unwrap_or_else(|| item.path.display().to_string());
+                        let position = self.finished + 1;
+                        self.set_status(
+                            format!("Sıxılır ({}/{}): {}", position, self.total, name),
+                            false,
+                            false,
+                        );
+                    }
+                }
+                Msg::ItemDone(index, result) => {
+                    self.finished += 1;
+                    if let Some(item) = self.queue.get_mut(index) {
+                        match result {
+                            Ok(report) => {
+                                item.report = Some(report);
+                                item.state = ItemState::Done;
+                                item.error = None;
+                            }
+                            Err(error) => {
+                                item.error = Some(error);
+                                item.state = ItemState::Failed;
+                                item.report = None;
+                            }
                         }
                     }
+                }
+                Msg::AllDone => {
+                    self.busy = false;
+                    let failures = self
+                        .queue
+                        .iter()
+                        .filter(|item| item.state == ItemState::Failed)
+                        .count();
+                    let successes = self
+                        .queue
+                        .iter()
+                        .filter(|item| item.state == ItemState::Done)
+                        .count();
+                    let below_target = self
+                        .queue
+                        .iter()
+                        .filter(|item| {
+                            item.state == ItemState::Done
+                                && item
+                                    .report
+                                    .as_ref()
+                                    .map(|report| !report.under_target())
+                                    .unwrap_or(false)
+                        })
+                        .count();
+                    self.finish_run_status(failures, below_target, successes);
                 }
                 Msg::UpdateChecked(result) => {
                     self.update_checking = false;
@@ -274,6 +469,9 @@ impl FileSqueezerApp {
     }
 
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        if self.busy {
+            return;
+        }
         let dropped: Vec<PathBuf> = ctx.input(|input| {
             input
                 .raw
@@ -285,8 +483,8 @@ impl FileSqueezerApp {
                 })
                 .collect()
         });
-        if let Some(path) = dropped.into_iter().next() {
-            self.set_input(path);
+        if !dropped.is_empty() {
+            self.add_files(dropped);
         }
     }
 
@@ -373,34 +571,70 @@ impl FileSqueezerApp {
         ui.add_space(8.0);
     }
 
-    fn input_card(&mut self, ui: &mut egui::Ui) {
-        let supported = squeeze::SUPPORTED_EXTENSIONS.join(", ");
-        self.card(ui, "Giriş faylı", |app, ui| {
-            ui.horizontal(|ui| {
-                ui.label("Fayl:");
-                let width = (ui.available_width() - 205.0).max(120.0);
+    fn header(&self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if let Some(logo) = &self.logo {
                 ui.add(
-                    egui::TextEdit::singleline(&mut app.input)
-                        .desired_width(width)
-                        .hint_text("Office/PDF faylı seçin və ya bura sürüşdürün"),
+                    egui::Image::new(egui::load::SizedTexture::new(
+                        logo.id(),
+                        egui::vec2(64.0, 64.0),
+                    ))
+                    .fit_to_exact_size(egui::vec2(64.0, 64.0)),
                 );
+                ui.add_space(4.0);
+            }
+            ui.vertical(|ui| {
+                ui.label(
+                    egui::RichText::new("FileSqueezer")
+                        .size(28.0)
+                        .strong()
+                        .color(if ui.visuals().dark_mode {
+                            egui::Color32::from_rgb(230, 235, 242)
+                        } else {
+                            egui::Color32::from_rgb(24, 34, 48)
+                        }),
+                );
+                ui.label(
+                    "Office (.xlsx, .docx, .pptx) və PDF fayllarını ölçü limitinə sıxır. \
+                     Vərəqlər, slaydlar, mətn, düsturlar, səhifələr və şəkillər faylda qalır; \
+                     orijinal fayl dəyişdirilmir, yanında <ad>_1.<uzantı>, _2, ... yazılır.",
+                );
+            });
+        });
+        ui.add_space(8.0);
+    }
+
+    fn files_card(&mut self, ui: &mut egui::Ui) {
+        let supported = squeeze::SUPPORTED_EXTENSIONS.join(", ");
+        self.card(ui, "Fayllar", |app, ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui
-                    .add_enabled(!app.busy, egui::Button::new("Fayl seç..."))
+                    .add_enabled(!app.busy, egui::Button::new("Fayl əlavə et..."))
                     .clicked()
                 {
-                    app.choose_input();
+                    app.choose_files();
                 }
                 if ui
                     .add_enabled(
-                        !app.busy && (!app.input.is_empty() || app.report.is_some()),
-                        egui::Button::new("Təmizlə"),
+                        !app.busy && !app.queue.is_empty(),
+                        egui::Button::new("Siyahını təmizlə"),
                     )
                     .clicked()
                 {
-                    app.input.clear();
-                    app.report = None;
-                    app.status.clear();
-                    app.status_error = false;
+                    app.queue.clear();
+                    app.set_status("", false, false);
+                }
+                let pending = app
+                    .queue
+                    .iter()
+                    .filter(|item| item.state == ItemState::Pending)
+                    .count();
+                if pending > 0 {
+                    ui.label(
+                        egui::RichText::new(format!("{} gözləyən fayl", pending))
+                            .small()
+                            .weak(),
+                    );
                 }
             });
             ui.label(
@@ -408,6 +642,177 @@ impl FileSqueezerApp {
                     .small()
                     .weak(),
             );
+
+            if app.queue.is_empty() {
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Faylları bu pəncərəyə sürüşdürüb buraxın və ya \"Fayl əlavə et...\" düyməsini basın.",
+                    )
+                    .weak(),
+                );
+                return;
+            }
+
+            ui.add_space(6.0);
+            let mut show_file: Option<PathBuf> = None;
+            let mut remove_index: Option<usize> = None;
+            egui::ScrollArea::vertical()
+                .id_salt("queue_scroll")
+                .max_height(250.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    let count = app.queue.len();
+                    for index in 0..count {
+                        let item = &app.queue[index];
+                        let dark = ui.visuals().dark_mode;
+                        let (fill, border) = if dark {
+                            (
+                                egui::Color32::from_rgb(40, 44, 51),
+                                egui::Color32::from_rgb(68, 74, 84),
+                            )
+                        } else {
+                            (
+                                egui::Color32::from_rgb(248, 250, 252),
+                                egui::Color32::from_rgb(224, 229, 235),
+                            )
+                        };
+                        egui::Frame::new()
+                            .fill(fill)
+                            .stroke(egui::Stroke::new(1.0, border))
+                            .corner_radius(6)
+                            .inner_margin(egui::Margin::same(8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                let name = item
+                                    .path
+                                    .file_name()
+                                    .map(|value| value.to_string_lossy().to_string())
+                                    .unwrap_or_else(|| item.path.display().to_string());
+                                ui.horizontal(|ui| {
+                                    let (badge, color) = match item.state {
+                                        ItemState::Pending => ("Gözləyir", ui.visuals().weak_text_color()),
+                                        ItemState::Running => ("Sıxılır...", egui::Color32::from_rgb(20, 90, 160)),
+                                        ItemState::Done => {
+                                            let reached = item
+                                                .report
+                                                .as_ref()
+                                                .map(|report| report.under_target())
+                                                .unwrap_or(false);
+                                            if reached {
+                                                ("Hazır", egui::Color32::from_rgb(0, 130, 78))
+                                            } else {
+                                                ("Maksimum sıxıldı", egui::Color32::from_rgb(190, 90, 0))
+                                            }
+                                        }
+                                        ItemState::Failed => ("Xəta", egui::Color32::from_rgb(190, 60, 50)),
+                                    };
+                                    ui.label(egui::RichText::new(badge).strong().color(color));
+                                    ui.label(egui::RichText::new(name).strong());
+                                    if item.state == ItemState::Running {
+                                        ui.add(egui::Spinner::new().size(14.0));
+                                    }
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if item.state == ItemState::Done {
+                                            if ui.small_button("Faylı göstər").clicked() {
+                                                show_file = Some(item.path.clone());
+                                            }
+                                        } else if item.state == ItemState::Pending && !app.busy {
+                                            if ui.small_button("Sil").clicked() {
+                                                remove_index = Some(index);
+                                            }
+                                        }
+                                    });
+                                });
+                                match item.state {
+                                    ItemState::Done => {
+                                        if let Some(report) = &item.report {
+                                            let outcome = if report.under_target() {
+                                                "hədəfə çatdı".to_string()
+                                            } else {
+                                                "hədəfə çatmadı, maksimum sıxıldı".to_string()
+                                            };
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "{} → {} ({}% azalma) · {} · JPEG keyfiyyəti {}",
+                                                    squeeze::format_bytes(report.original_bytes),
+                                                    squeeze::format_bytes(report.output_bytes),
+                                                    format!("{:.1}", report.saved_percent()),
+                                                    outcome,
+                                                    report.quality
+                                                ))
+                                                .small(),
+                                            );
+                                            if let Some(limit) = report.max_dimension {
+                                                ui.label(
+                                                    egui::RichText::new(format!(
+                                                        "Şəkillərin maks. ölçüsü: {} px",
+                                                        limit
+                                                    ))
+                                                    .small()
+                                                    .weak(),
+                                                );
+                                            }
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "Çıxış: {}",
+                                                    report.output.display()
+                                                ))
+                                                .small()
+                                                .weak(),
+                                            );
+                                        }
+                                    }
+                                    ItemState::Failed => {
+                                        ui.label(
+                                            egui::RichText::new(
+                                                item.error
+                                                    .as_deref()
+                                                    .unwrap_or("Naməlum xəta"),
+                                            )
+                                            .small()
+                                            .color(egui::Color32::from_rgb(190, 60, 50)),
+                                        );
+                                    }
+                                    ItemState::Running => {
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "Şəkillər yenidən sıxılır, hədəfə çatmaq üçün keyfiyyət və ölçü avtomatik azaldılır...",
+                                            )
+                                            .small()
+                                            .weak(),
+                                        );
+                                    }
+                                    ItemState::Pending => {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "Mənbə: {}",
+                                                item.path.display()
+                                            ))
+                                            .small()
+                                            .weak(),
+                                        );
+                                    }
+                                }
+                            });
+                        ui.add_space(6.0);
+                    }
+                });
+            if let Some(index) = remove_index {
+                if index < app.queue.len() && app.queue[index].state == ItemState::Pending {
+                    app.queue.remove(index);
+                }
+            }
+            if let Some(path) = show_file {
+                if let Some(report) = app
+                    .queue
+                    .iter()
+                    .find(|item| item.path == path)
+                    .and_then(|item| item.report.as_ref())
+                {
+                    open_in_explorer(&report.output, true);
+                }
+            }
         });
     }
 
@@ -419,7 +824,7 @@ impl FileSqueezerApp {
                 ui.add(
                     egui::TextEdit::singleline(&mut app.output_dir)
                         .desired_width(width)
-                        .hint_text("giriş faylının yanı"),
+                        .hint_text("boşdursa, mənbə faylın yanı"),
                 );
                 if ui
                     .add_enabled(!app.busy, egui::Button::new("Qovluq seç..."))
@@ -446,86 +851,16 @@ impl FileSqueezerApp {
                         .speed(0.1)
                         .suffix(" MB"),
                 );
-                ui.label("Sıxıcı nəticə hədəfə sığana qədər JPEG keyfiyyətini aşağı salır.");
+                ui.label("Hər faylın yanında <ad>_1, <ad>_2, ... adı ilə yeni nüsxə yazılır; mövcud fayllar qorunur.");
             });
-            ui.add_enabled(
-                !app.busy,
-                egui::Checkbox::new(
-                    &mut app.allow_resize,
-                    "Keyfiyyət çatmadıqda çox böyük şəkillərin ölçüsünü kiçilt",
-                ),
+            ui.label(
+                egui::RichText::new(
+                    "Hədəfə çatmaq üçün JPEG keyfiyyəti (92 → 16) və lazım gələrsə şəkillərin ölçüsü (2400 → 180 px) avtomatik azaldılır. Hədəfə çatmaq mümkün olmasa belə, proqram ən kiçik mümkün nəticəni yazır.",
+                )
+                .small()
+                .weak(),
             );
         });
-    }
-
-    fn result_card(&self, ui: &mut egui::Ui) {
-        let Some(report) = self.report.clone() else {
-            return;
-        };
-        let reached = report.under_target();
-        let accent = if reached {
-            egui::Color32::from_rgb(0, 140, 80)
-        } else {
-            egui::Color32::from_rgb(190, 90, 0)
-        };
-        let title = if reached {
-            "Hədəfə çatıldı"
-        } else {
-            "Hədəfə çatılmadı"
-        };
-        let dark = ui.visuals().dark_mode;
-        let (fill, border) = if dark {
-            (
-                egui::Color32::from_rgb(34, 37, 43),
-                egui::Color32::from_rgb(62, 67, 76),
-            )
-        } else {
-            (egui::Color32::WHITE, egui::Color32::from_rgb(214, 220, 228))
-        };
-        egui::Frame::new()
-            .fill(fill)
-            .stroke(egui::Stroke::new(1.0, border))
-            .corner_radius(8)
-            .inner_margin(egui::Margin::same(14))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(egui::RichText::new(title).size(16.0).strong().color(accent));
-                ui.add_space(4.0);
-                ui.label(format!(
-                    "Əvvəlki: {}    Nəticə: {}    Hədəf: {}",
-                    squeeze::format_bytes(report.original_bytes),
-                    squeeze::format_bytes(report.output_bytes),
-                    squeeze::format_bytes(report.target_bytes)
-                ));
-                ui.label(format!(
-                    "Qənaət: {} ({}%)    Yenidən sıxılmış şəkillər: {} / {}",
-                    squeeze::format_bytes(report.saved_bytes()),
-                    format!("{:.1}", report.saved_percent()),
-                    report.images_changed,
-                    report.images_seen
-                ));
-                let quality = format!("JPEG keyfiyyəti: {}", report.quality);
-                match report.max_dimension {
-                    Some(limit) => {
-                        ui.label(format!("{}, maks. ölçü: {} px", quality, limit));
-                    }
-                    None => {
-                        ui.label(quality);
-                    }
-                }
-                ui.label(format!("Çıxış faylı: {}", report.output.display()));
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Faylı göstər").clicked() {
-                        open_in_explorer(&report.output, true);
-                    }
-                    if let Some(parent) = report.output.parent() {
-                        if ui.button("Qovluğu aç").clicked() {
-                            open_in_explorer(parent, false);
-                        }
-                    }
-                });
-            });
     }
 }
 
@@ -546,29 +881,17 @@ impl eframe::App for FileSqueezerApp {
             egui::Color32::from_rgb(243, 246, 250)
         };
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(bg).inner_margin(egui::Margin::same(18)))
+            .frame(
+                egui::Frame::NONE
+                    .fill(bg)
+                    .inner_margin(egui::Margin::same(18)),
+            )
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("main_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new("FileSqueezer")
-                                .size(28.0)
-                                .strong()
-                                .color(if dark {
-                                    egui::Color32::from_rgb(230, 235, 242)
-                                } else {
-                                    egui::Color32::from_rgb(24, 34, 48)
-                                }),
-                        );
-                        ui.label(
-                            "Office (.xlsx, .docx, .pptx) və PDF fayllarını ölçü limitindən aşağı sıxır. \
-                             Vərəqlər, slaydlar, mətn, düsturlar, səhifələr və şəkillər faylda qalır; \
-                             orijinal fayl heç vaxt dəyişdirilmir, yanında *_squeezed nüsxəsi yazılır.",
-                        );
-                        ui.add_space(8.0);
-
+                        self.header(ui);
                         self.update_banner(ui);
 
                         if let Some(note) = &self.update_note {
@@ -581,7 +904,7 @@ impl eframe::App for FileSqueezerApp {
                             ui.add_space(6.0);
                         }
 
-                        self.input_card(ui);
+                        self.files_card(ui);
                         ui.add_space(8.0);
                         self.output_card(ui);
                         ui.add_space(10.0);
@@ -589,8 +912,16 @@ impl eframe::App for FileSqueezerApp {
                         ui.horizontal(|ui| {
                             let label = if self.busy {
                                 "Sıxılır..."
+                            } else if self
+                                .queue
+                                .iter()
+                                .any(|item| item.state == ItemState::Pending)
+                            {
+                                "Sıx"
+                            } else if self.queue.is_empty() {
+                                "Sıx"
                             } else {
-                                "Faylı sıx"
+                                "Yenidən sıx"
                             };
                             let button = egui::Button::new(
                                 egui::RichText::new(label)
@@ -605,7 +936,7 @@ impl eframe::App for FileSqueezerApp {
                             })
                             .min_size(egui::vec2(180.0, 42.0));
                             if ui.add_enabled(!self.busy, button).clicked() {
-                                self.run_squeeze();
+                                self.start_queue();
                             }
                             if self.busy {
                                 ui.add(egui::Spinner::new());
@@ -613,6 +944,8 @@ impl eframe::App for FileSqueezerApp {
                             if !self.status.is_empty() {
                                 let color = if self.status_error {
                                     egui::Color32::from_rgb(190, 60, 50)
+                                } else if self.status_warn {
+                                    egui::Color32::from_rgb(190, 90, 0)
                                 } else if self.busy {
                                     ui.visuals().weak_text_color()
                                 } else {
@@ -621,11 +954,6 @@ impl eframe::App for FileSqueezerApp {
                                 ui.label(egui::RichText::new(&self.status).color(color));
                             }
                         });
-
-                        if self.report.is_some() {
-                            ui.add_space(10.0);
-                            self.result_card(ui);
-                        }
 
                         ui.add_space(14.0);
                         ui.separator();
@@ -682,7 +1010,7 @@ impl eframe::App for FileSqueezerApp {
             painter.text(
                 screen.center(),
                 egui::Align2::CENTER_CENTER,
-                "Faylı buraxın",
+                "Faylları buraxın",
                 egui::FontId::proportional(26.0),
                 egui::Color32::WHITE,
             );
@@ -742,21 +1070,33 @@ fn open_url(url: &str) {
         .spawn();
 }
 
+fn window_icon() -> Option<Arc<egui::IconData>> {
+    let image = image::load_from_memory(include_bytes!("../assets/FileSqueezer256.png")).ok()?;
+    let rgba = image.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    Some(Arc::new(egui::IconData {
+        rgba: rgba.into_raw(),
+        width,
+        height,
+    }))
+}
+
 fn main() -> eframe::Result<()> {
-    let startup_file: Option<PathBuf> = std::env::args_os()
-        .skip(1)
-        .map(PathBuf::from)
-        .find(|path| path.is_file());
+    let startup = parse_startup();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([920.0, 760.0])
+        .with_min_inner_size([720.0, 600.0])
+        .with_title("FileSqueezer");
+    if let Some(icon) = window_icon() {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([900.0, 700.0])
-            .with_min_inner_size([680.0, 560.0])
-            .with_title("FileSqueezer"),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
         "FileSqueezer",
         options,
-        Box::new(move |cc| Ok(Box::new(FileSqueezerApp::new(cc, startup_file.clone())))),
+        Box::new(move |cc| Ok(Box::new(FileSqueezerApp::new(cc, startup)))),
     )
 }

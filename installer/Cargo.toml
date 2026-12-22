@@ -1,0 +1,22 @@
+[package]
+name = "filesqueezer-setup"
+version = "0.2.0"
+edition = "2021"
+description = "FileSqueezer installer and uninstaller"
+license = "MIT"
+
+[[bin]]
+name = "FileSqueezerSetup"
+path = "src/main.rs"
+
+[dependencies]
+zip = { version = "2", default-features = false, features = ["deflate"] }
+winreg = "0.56"
+
+[build-dependencies]
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

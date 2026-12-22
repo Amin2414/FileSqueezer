@@ -9,9 +9,9 @@
 //! left untouched.
 //!
 //! The original file is never modified.  The caller receives the path of a new
-//! `*_squeezed` file next to the source (or in the selected output folder).
+//! `<stem>_1.<ext>` file next to the source (or in the selected output folder);
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -35,17 +35,12 @@ pub struct Options {
     /// reaches it; if even the lowest quality cannot reach it, the smallest
     /// result is kept and the report says so.
     pub target_mb: f64,
-    /// Allow reducing the pixel dimensions of very large pictures when quality
-    /// alone cannot reach the target. Off by default because it changes the
-    /// picture resolution.
-    pub allow_resize: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Self {
             target_mb: DEFAULT_TARGET_MB,
-            allow_resize: false,
         }
     }
 }
@@ -94,7 +89,7 @@ impl Report {
             )
         } else {
             format!(
-                "{} -> {} ({:.1}% smaller). The {} target was not reached; {} of {} picture(s) recompressed. Enable picture resizing for a smaller result.",
+                "{} -> {} ({:.1}% smaller). The {} target was not reached; the smallest possible result was kept. {} of {} picture(s) recompressed.",
                 original, output, saved, target, self.images_changed, self.images_seen
             )
         }
@@ -124,8 +119,11 @@ pub fn is_supported(path: &Path) -> bool {
     SUPPORTED_EXTENSIONS.contains(&extension(path).as_str())
 }
 
-/// Suggested output path. Existing files are never overwritten; a numeric
-/// suffix is added instead.
+/// Suggested output path. The result is written next to the source (or into
+/// `output_dir`) and named `<stem>_1.<extension>`, `<stem>_2.<extension>`, ...
+/// picking the first suffix that does not exist yet. Existing files are never
+/// overwritten.
+#[allow(dead_code)]
 pub fn suggested_output(input: &Path, output_dir: Option<&Path>) -> PathBuf {
     let parent = output_dir
         .filter(|dir| !dir.as_os_str().is_empty())
@@ -140,13 +138,83 @@ pub fn suggested_output(input: &Path, output_dir: Option<&Path>) -> PathBuf {
         .extension()
         .and_then(|value| value.to_str())
         .unwrap_or("");
-    let mut candidate = parent.join(format!("{stem}_squeezed.{ext}"));
-    let mut counter = 2u32;
-    while candidate.exists() {
-        candidate = parent.join(format!("{stem}_squeezed_{counter}.{ext}"));
-        counter += 1;
+    let mut counter = 1u32;
+    loop {
+        let name = if ext.is_empty() {
+            format!("{stem}_{counter}")
+        } else {
+            format!("{stem}_{counter}.{ext}")
+        };
+        let candidate = parent.join(name);
+        if !candidate.exists() {
+            return candidate;
+        }
+        counter = counter.saturating_add(1);
     }
-    candidate
+}
+
+/// Reserves the next free `<stem>_N.<ext>` output path with an exclusive
+/// create so two concurrently running instances never pick the same name.
+/// The returned guard removes the placeholder again unless it is kept.
+struct OutputReservation {
+    path: PathBuf,
+    keep: bool,
+}
+
+impl OutputReservation {
+    fn new(input: &Path, output_dir: Option<&Path>) -> Result<Self, String> {
+        let parent = output_dir
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .or_else(|| input.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let stem = input
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .unwrap_or("file");
+        let ext = input
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("");
+        let mut counter = 1u32;
+        loop {
+            let name = if ext.is_empty() {
+                format!("{stem}_{counter}")
+            } else {
+                format!("{stem}_{counter}.{ext}")
+            };
+            let candidate = parent.join(name);
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(_) => {
+                    return Ok(Self {
+                        path: candidate,
+                        keep: false,
+                    });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    counter = counter.saturating_add(1);
+                    if counter == u32::MAX {
+                        return Err("No free output file name is available.".to_string());
+                    }
+                }
+                Err(error) => {
+                    return Err(format!("Cannot create {}: {error}", candidate.display()));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for OutputReservation {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
 }
 
 pub fn squeeze_file(
@@ -170,7 +238,8 @@ pub fn squeeze_file(
         .len();
     let target_mb = options.target_mb.max(0.1);
     let target_bytes = (target_mb * 1024.0 * 1024.0).round() as u64;
-    let output = suggested_output(input, output_dir);
+    let mut reservation = OutputReservation::new(input, output_dir)?;
+    let output = reservation.path.clone();
     if let Some(parent) = output.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)
@@ -178,74 +247,166 @@ pub fn squeeze_file(
         }
     }
 
-    let qualities: &[u8] = &[92, 88, 84, 78, 72, 64, 56];
-    let dimensions: &[Option<u32>] = if options.allow_resize {
-        &[None, Some(3200), Some(2400), Some(1800), Some(1400)]
-    } else {
-        &[None]
-    };
+    // Try the highest quality at full resolution first. When the target is
+    // not reached, lower the JPEG quality further and then reduce the picture
+    // pixel dimensions, without any lower bound other than readability, so
+    // the program always produces the smallest result it can. For every
+    // resolution the highest quality that still meets the target is chosen.
+    let qualities: &[u8] = &[92, 88, 84, 78, 72, 64, 56, 48, 40, 32, 24, 16];
+    let dimensions: &[Option<u32>] = &[
+        None,
+        Some(2400),
+        Some(1900),
+        Some(1500),
+        Some(1150),
+        Some(900),
+        Some(700),
+        Some(540),
+        Some(420),
+        Some(320),
+        Some(240),
+        Some(180),
+    ];
 
-    let mut best: Option<Report> = None;
-    let mut last_error: Option<String> = None;
+    let temp = temporary_path(&output);
+    let best_temp = output.with_file_name(format!(
+        ".{}.{}.best.tmp",
+        output
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("result"),
+        std::process::id()
+    ));
 
-    'outer: for &max_dimension in dimensions {
-        for &quality in qualities {
-            let temp = temporary_path(&output);
-            let result = if ext == "pdf" {
-                squeeze_pdf(input, &temp, quality, max_dimension)
-            } else {
-                squeeze_zip(input, &temp, quality, max_dimension)
+    let inner = || -> Result<Report, String> {
+        let mut pdf_job = if ext == "pdf" {
+            Some(PdfJob::load(input)?)
+        } else {
+            None
+        };
+        let pdf_full_dimension = pdf_job.as_ref().and_then(PdfJob::max_dimension);
+
+        let mut evaluate = |quality: u8, max_dim: Option<u32>| -> Result<Report, String> {
+            let _ = fs::remove_file(&temp);
+            let result = match &mut pdf_job {
+                Some(job) => job.render(&temp, quality, max_dim),
+                None => squeeze_zip(input, &temp, quality, max_dim),
             };
-
-            match result {
-                Ok((images_seen, images_changed)) => {
-                    let output_bytes = fs::metadata(&temp)
-                        .map_err(|e| format!("Cannot read the result: {e}"))?
-                        .len();
-                    let report = Report {
-                        input: input.to_path_buf(),
-                        output: output.clone(),
-                        original_bytes,
-                        output_bytes,
-                        target_bytes,
-                        images_seen,
-                        images_changed,
-                        quality,
-                        max_dimension,
-                    };
-                    let better = best
-                        .as_ref()
-                        .map(|current| report.output_bytes < current.output_bytes)
-                        .unwrap_or(true);
-                    if better {
-                        let _ = fs::remove_file(&output);
-                        fs::rename(&temp, &output).map_err(|e| {
-                            let _ = fs::remove_file(&temp);
-                            format!("Cannot write {}: {e}", output.display())
-                        })?;
-                        best = Some(report.clone());
-                    } else {
-                        let _ = fs::remove_file(&temp);
-                    }
-                    if report.output_bytes <= target_bytes {
-                        break 'outer;
-                    }
-                }
+            let (images_seen, images_changed) = match result {
+                Ok(value) => value,
                 Err(error) => {
                     let _ = fs::remove_file(&temp);
-                    last_error = Some(error);
-                    // A decoding error at one quality will happen at every
-                    // quality, so do not waste time repeating it.
-                    break;
+                    return Err(error);
+                }
+            };
+            let output_bytes = fs::metadata(&temp)
+                .map_err(|e| format!("Cannot read the result: {e}"))?
+                .len();
+            Ok(Report {
+                input: input.to_path_buf(),
+                output: output.clone(),
+                original_bytes,
+                output_bytes,
+                target_bytes,
+                images_seen,
+                images_changed,
+                quality,
+                max_dimension: max_dim,
+            })
+        };
+
+        let mut smallest: Option<Report> = None;
+        let mut reachable: Option<Report> = None;
+        let mut full_tried = false;
+
+        'dimensions: for &dim in dimensions {
+            if let Some(full) = pdf_full_dimension {
+                // A dimension at or above the largest original picture is the
+                // same as "no resizing"; do not evaluate it twice.
+                if dim.map_or(false, |limit| limit >= full) {
+                    if full_tried {
+                        continue;
+                    }
+                }
+                if dim.is_none() {
+                    full_tried = true;
                 }
             }
+
+            let low_quality = *qualities.last().unwrap();
+            let low = evaluate(low_quality, dim)?;
+            if low.output_bytes > target_bytes {
+                // Even the lowest quality at this resolution is above target.
+                // Keep it only if it is the smallest result so far, then try
+                // smaller picture dimensions.
+                let smaller = smallest
+                    .as_ref()
+                    .map(|current| low.output_bytes < current.output_bytes)
+                    .unwrap_or(true);
+                if smaller {
+                    replace_file(&temp, &best_temp)?;
+                    smallest = Some(low);
+                } else {
+                    let _ = fs::remove_file(&temp);
+                }
+                continue;
+            }
+
+            // The target is reachable at this resolution: find the highest
+            // quality that still meets it with a binary search over the ladder.
+            replace_file(&temp, &best_temp)?;
+            let mut chosen = low;
+            let mut left = 0usize;
+            let mut right = qualities.len() - 1;
+            while left < right {
+                let mid = (left + right) / 2;
+                let candidate = evaluate(qualities[mid], dim)?;
+                if candidate.output_bytes <= target_bytes {
+                    replace_file(&temp, &best_temp)?;
+                    chosen = candidate;
+                    right = mid;
+                } else {
+                    let _ = fs::remove_file(&temp);
+                    left = mid + 1;
+                }
+            }
+            reachable = Some(chosen);
+            break 'dimensions;
+        }
+
+        let report = match reachable.or(smallest) {
+            Some(report) => report,
+            None => return Err("No picture could be recompressed.".to_string()),
+        };
+        replace_file(&best_temp, &output)?;
+        Ok(report)
+    };
+
+    let result = inner();
+    let _ = fs::remove_file(&temp);
+    match result {
+        Ok(report) => {
+            reservation.keep = true;
+            Ok(report)
+        }
+        Err(error) => {
+            let _ = fs::remove_file(&best_temp);
+            Err(error)
         }
     }
+}
 
-    match best {
-        Some(report) => Ok(report),
-        None => Err(last_error.unwrap_or_else(|| "No picture could be recompressed.".to_string())),
+fn replace_file(source: &Path, target: &Path) -> Result<(), String> {
+    if target.exists() {
+        fs::remove_file(target).map_err(|e| format!("Cannot replace {}: {e}", target.display()))?;
     }
+    fs::rename(source, target).map_err(|e| {
+        format!(
+            "Cannot move {} to {}: {e}",
+            source.display(),
+            target.display()
+        )
+    })
 }
 
 fn temporary_path(output: &Path) -> PathBuf {
@@ -477,40 +638,360 @@ fn alpha_is_opaque(image: &DynamicImage) -> bool {
     image.to_rgba8().pixels().all(|pixel| pixel[3] == 255)
 }
 
-fn squeeze_pdf(
-    input: &Path,
-    output: &Path,
-    quality: u8,
-    max_dimension: Option<u32>,
-) -> Result<(usize, usize), String> {
-    let mut document = lopdf::Document::load(input)
-        .map_err(|e| format!("Cannot read {} as a PDF: {e}", input.display()))?;
-    let ids: Vec<ObjectId> = document.objects.keys().copied().collect();
-    let mut images_seen = 0usize;
-    let mut images_changed = 0usize;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PdfColor {
+    Rgb,
+    Gray,
+}
 
-    for id in ids {
-        let Ok(object) = document.get_object_mut(id) else {
-            continue;
-        };
-        let Object::Stream(stream) = object else {
-            continue;
-        };
-        if !is_pdf_image(stream) {
-            continue;
+/// Resolve the colour space of an image XObject. Both direct device spaces
+/// and `ICCBased` arrays (whose profile advertises the component count in
+/// `/N`) are recognised, including indirect colour space references.
+fn pdf_colorspace(document: &lopdf::Document, object: &Object, depth: u8) -> Option<PdfColor> {
+    if depth > 8 {
+        return None;
+    }
+    match object {
+        Object::Name(name) => match name.as_slice() {
+            b"DeviceRGB" | b"RGB" | b"CalRGB" => Some(PdfColor::Rgb),
+            b"DeviceGray" | b"G" | b"CalGray" => Some(PdfColor::Gray),
+            _ => None,
+        },
+        Object::Reference(id) => match document.get_object(*id).ok()? {
+            Object::Stream(stream) => pdf_colorspace(
+                document,
+                &Object::Dictionary(stream.dict.clone()),
+                depth + 1,
+            ),
+            other => pdf_colorspace(document, other, depth + 1),
+        },
+        Object::Dictionary(dict) => {
+            // An ICC profile dictionary is normally wrapped in a stream; this
+            // handles a bare dictionary with /N.
+            match dict.get(b"N").and_then(Object::as_i64).ok()? {
+                1 => Some(PdfColor::Gray),
+                3 => Some(PdfColor::Rgb),
+                _ => None,
+            }
         }
-        images_seen += 1;
-        if optimize_pdf_stream(stream, quality, max_dimension) {
+        Object::Array(items) => {
+            let first = items.first().and_then(|item| item.as_name().ok())?;
+            if first != b"ICCBased" {
+                return None;
+            }
+            let profile = items.get(1)?;
+            let dict = match profile {
+                Object::Stream(stream) => &stream.dict,
+                Object::Reference(id) => match document.get_object(*id).ok()? {
+                    Object::Stream(stream) => &stream.dict,
+                    Object::Dictionary(dict) => dict,
+                    _ => return None,
+                },
+                Object::Dictionary(dict) => dict,
+                _ => return None,
+            };
+            match dict.get(b"N").and_then(Object::as_i64).ok()? {
+                1 => Some(PdfColor::Gray),
+                3 => Some(PdfColor::Rgb),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// A PDF loaded once. The embedded pictures are decoded once and cached so
+/// repeated quality/size attempts do not parse and decode the whole file again.
+struct PdfJob {
+    document: lopdf::Document,
+    images: Vec<PdfImageJob>,
+    images_seen: usize,
+}
+
+struct PdfImageJob {
+    id: ObjectId,
+    color: PdfColor,
+    source_len: usize,
+    original: DynamicImage,
+    original_dimensions: (u32, u32),
+    cached_dimension: Option<u32>,
+    cached: DynamicImage,
+}
+
+impl PdfJob {
+    fn load(input: &Path) -> Result<Self, String> {
+        let document = lopdf::Document::load(input)
+            .map_err(|e| format!("Cannot read {} as a PDF: {e}", input.display()))?;
+
+        // Masks and soft masks carry transparency; leave them untouched so the
+        // main image and its mask always stay dimensionally compatible.
+        let mut mask_ids: HashSet<ObjectId> = HashSet::new();
+        for object in document.objects.values() {
+            if let Object::Stream(stream) = object {
+                for key in [b"SMask".as_slice(), b"Mask".as_slice()] {
+                    if let Ok(Object::Reference(id)) = stream.dict.get(key) {
+                        mask_ids.insert(*id);
+                    }
+                }
+            }
+        }
+
+        let mut images_seen = 0usize;
+        let mut images = Vec::new();
+        let mut decoded_pixels = 0u64;
+        const MAX_DECODED_PIXELS: u64 = 220_000_000;
+
+        for (&id, object) in &document.objects {
+            let Object::Stream(stream) = object else {
+                continue;
+            };
+            if !is_pdf_image(stream) {
+                continue;
+            }
+            images_seen += 1;
+            if mask_ids.contains(&id) {
+                continue;
+            }
+            let color = match stream.dict.get(b"ColorSpace") {
+                Ok(object) => pdf_colorspace(&document, object, 0),
+                Err(_) => None,
+            };
+            let Some(color) = color else {
+                continue;
+            };
+            let width = stream
+                .dict
+                .get(b"Width")
+                .and_then(Object::as_i64)
+                .unwrap_or(0);
+            let height = stream
+                .dict
+                .get(b"Height")
+                .and_then(Object::as_i64)
+                .unwrap_or(0);
+            if width <= 0
+                || height <= 0
+                || width as u64 * height as u64 > 80_000_000
+                || decoded_pixels + (width as u64 * height as u64) > MAX_DECODED_PIXELS
+            {
+                continue;
+            }
+            let Some(decoded) = decode_pdf_image(stream, color) else {
+                continue;
+            };
+            let dimensions = decoded.dimensions();
+            decoded_pixels += u64::from(dimensions.0) * u64::from(dimensions.1);
+            images.push(PdfImageJob {
+                id,
+                color,
+                source_len: stream.content.len(),
+                cached: decoded.clone(),
+                original: decoded,
+                original_dimensions: dimensions,
+                cached_dimension: None,
+            });
+        }
+
+        Ok(Self {
+            document,
+            images,
+            images_seen,
+        })
+    }
+
+    fn max_dimension(&self) -> Option<u32> {
+        self.images
+            .iter()
+            .map(|image| image.original_dimensions.0.max(image.original_dimensions.1))
+            .max()
+    }
+
+    fn render(
+        &mut self,
+        output: &Path,
+        quality: u8,
+        max_dimension: Option<u32>,
+    ) -> Result<(usize, usize), String> {
+        let mut document = self.document.clone();
+        let mut images_changed = 0usize;
+
+        for job in &mut self.images {
+            let Some(encoded) = job.encode(quality, max_dimension) else {
+                continue;
+            };
+            let Ok(Object::Stream(stream)) = document.get_object_mut(job.id) else {
+                continue;
+            };
+            stream.dict.set("Filter", "DCTDecode");
+            stream.dict.remove(b"DecodeParms");
+            stream.dict.remove(b"ColorTransform");
+            if job.color != PdfColor::Gray {
+                // The encoder writes a standard YCbCr JPEG for RGB input.
+                stream.dict.set("ColorTransform", 1i64);
+            }
+            stream.dict.set("BitsPerComponent", 8i64);
+            if job.resized(max_dimension) {
+                stream.dict.set("Width", i64::from(encoded.width));
+                stream.dict.set("Height", i64::from(encoded.height));
+            }
+            stream.set_content(encoded.bytes);
             images_changed += 1;
+        }
+
+        let mut file =
+            File::create(output).map_err(|e| format!("Cannot create {}: {e}", output.display()))?;
+        document
+            .save_to(&mut file)
+            .map_err(|e| format!("Cannot write {}: {e}", output.display()))?;
+        Ok((self.images_seen, images_changed))
+    }
+}
+
+impl PdfImageJob {
+    fn resized(&self, max_dimension: Option<u32>) -> bool {
+        match max_dimension {
+            Some(limit) => self.original_dimensions.0.max(self.original_dimensions.1) > limit,
+            None => false,
         }
     }
 
-    let mut file =
-        File::create(output).map_err(|e| format!("Cannot create {}: {e}", output.display()))?;
-    document
-        .save_to(&mut file)
-        .map_err(|e| format!("Cannot write {}: {e}", output.display()))?;
-    Ok((images_seen, images_changed))
+    fn image_for_dimension(&mut self, max_dimension: Option<u32>) -> &DynamicImage {
+        let limit = match max_dimension {
+            Some(limit) if self.resized(Some(limit)) => limit,
+            _ => {
+                self.cached_dimension = None;
+                self.cached = self.original.clone();
+                return &self.cached;
+            }
+        };
+        if self.cached_dimension == Some(limit) {
+            return &self.cached;
+        }
+        // Resize down from the previous (larger) cached copy when moving
+        // through the descending dimension ladder to save work.
+        let source = if self
+            .cached_dimension
+            .map_or(true, |current| current > limit)
+        {
+            &self.cached
+        } else {
+            &self.original
+        };
+        self.cached = source.resize(limit, limit, image::imageops::FilterType::Lanczos3);
+        self.cached_dimension = Some(limit);
+        &self.cached
+    }
+
+    fn encode(&mut self, quality: u8, max_dimension: Option<u32>) -> Option<PdfEncoded> {
+        let resized = self.resized(max_dimension);
+        let source_len = self.source_len;
+        let color = self.color;
+        let image = self.image_for_dimension(max_dimension);
+        let (new_width, new_height) = image.dimensions();
+        let mut encoded = Vec::new();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, quality);
+        let encoded_ok = if color == PdfColor::Gray {
+            encoder.encode_image(&image.to_luma8()).is_ok()
+        } else {
+            encoder.encode_image(&image.to_rgb8()).is_ok()
+        };
+        if !encoded_ok {
+            return None;
+        }
+        if !resized && encoded.len() + 64 >= source_len {
+            return None;
+        }
+        Some(PdfEncoded {
+            bytes: encoded,
+            width: new_width,
+            height: new_height,
+        })
+    }
+}
+
+struct PdfEncoded {
+    bytes: Vec<u8>,
+    width: u32,
+    height: u32,
+}
+
+fn decode_pdf_image(stream: &Stream, color: PdfColor) -> Option<DynamicImage> {
+    let width = stream.dict.get(b"Width").and_then(Object::as_i64).ok()?;
+    let height = stream.dict.get(b"Height").and_then(Object::as_i64).ok()?;
+    if width <= 0 || height <= 0 || width as u64 * height as u64 > 80_000_000 {
+        return None;
+    }
+    if stream
+        .dict
+        .get(b"ImageMask")
+        .and_then(Object::as_bool)
+        .unwrap_or(false)
+        || stream.dict.get(b"Decode").is_ok()
+    {
+        return None;
+    }
+    let filters = stream.filters().unwrap_or_default();
+    let has_dct = filters.last().copied() == Some(b"DCTDecode");
+    let only_flate = filters.len() <= 1
+        && (filters.is_empty() || filters.first().copied() == Some(b"FlateDecode"));
+
+    if has_dct {
+        // Plain RGB or grayscale JPEGs (including ICCBased profiles with 3 or
+        // 1 components) are re-encoded. CMYK, indexed and other exotic colour
+        // spaces are left exactly as they are.
+        let jpeg = if filters.len() == 1 {
+            stream.content.clone()
+        } else {
+            stream
+                .decompressed_content_with_limit(128 * 1024 * 1024)
+                .ok()?
+        };
+        let decoded = image::load_from_memory(&jpeg).ok()?;
+        Some(match color {
+            PdfColor::Rgb => DynamicImage::ImageRgb8(decoded.to_rgb8()),
+            PdfColor::Gray => DynamicImage::ImageLuma8(decoded.to_luma8()),
+        })
+    } else if only_flate {
+        if stream
+            .dict
+            .get(b"BitsPerComponent")
+            .and_then(Object::as_i64)
+            .unwrap_or(8)
+            != 8
+        {
+            return None;
+        }
+        if !predictor_is_none(stream.dict.get(b"DecodeParms")) {
+            return None;
+        }
+        let mut pixels = stream
+            .decompressed_content_with_limit(128 * 1024 * 1024)
+            .ok()?;
+        match color {
+            PdfColor::Rgb => {
+                let needed = (width as usize)
+                    .saturating_mul(height as usize)
+                    .saturating_mul(3);
+                if pixels.len() < needed {
+                    return None;
+                }
+                pixels.truncate(needed);
+                image::RgbImage::from_raw(width as u32, height as u32, pixels)
+                    .map(DynamicImage::ImageRgb8)
+            }
+            PdfColor::Gray => {
+                let needed = (width as usize).saturating_mul(height as usize);
+                if pixels.len() < needed {
+                    return None;
+                }
+                pixels.truncate(needed);
+                image::GrayImage::from_raw(width as u32, height as u32, pixels)
+                    .map(DynamicImage::ImageLuma8)
+            }
+        }
+    } else {
+        None
+    }
 }
 
 fn is_pdf_image(stream: &Stream) -> bool {
@@ -520,144 +1001,6 @@ fn is_pdf_image(stream: &Stream) -> bool {
         .and_then(Object::as_name)
         .map(|name| name == b"Image")
         .unwrap_or(false)
-}
-
-fn optimize_pdf_stream(stream: &mut Stream, quality: u8, max_dimension: Option<u32>) -> bool {
-    if stream
-        .dict
-        .get(b"ImageMask")
-        .and_then(Object::as_bool)
-        .unwrap_or(false)
-        || stream.dict.get(b"SMask").is_ok()
-        || stream.dict.get(b"Mask").is_ok()
-    {
-        // Masks and soft masks carry transparency; leave them untouched so
-        // the main image and its mask always stay dimensionally compatible.
-        return false;
-    }
-    if stream.dict.get(b"Decode").is_ok() {
-        return false;
-    }
-    let width = stream
-        .dict
-        .get(b"Width")
-        .and_then(Object::as_i64)
-        .unwrap_or(0);
-    let height = stream
-        .dict
-        .get(b"Height")
-        .and_then(Object::as_i64)
-        .unwrap_or(0);
-    if width <= 0 || height <= 0 || width as u64 * height as u64 > 80_000_000 {
-        return false;
-    }
-
-    let filters = stream.filters().unwrap_or_default();
-    let has_dct = filters.iter().any(|filter| *filter == b"DCTDecode");
-    let only_flate = filters.len() <= 1
-        && (filters.is_empty() || filters.first().copied() == Some(b"FlateDecode"));
-
-    let image = if has_dct {
-        // Only plain RGB or grayscale JPEGs are re-encoded; CMYK, indexed and
-        // ICC-based colour spaces are left exactly as they are.
-        match stream.dict.get(b"ColorSpace").and_then(Object::as_name) {
-            Ok(name) if name == b"DeviceRGB" || name == b"DeviceGray" => {}
-            _ => return false,
-        }
-        let jpeg = if filters.len() == 1 {
-            stream.content.clone()
-        } else {
-            match stream.decompressed_content_with_limit(128 * 1024 * 1024) {
-                Ok(bytes) => bytes,
-                Err(_) => return false,
-            }
-        };
-        match image::load_from_memory(&jpeg) {
-            Ok(image) => image,
-            Err(_) => return false,
-        }
-    } else if only_flate {
-        if stream
-            .dict
-            .get(b"BitsPerComponent")
-            .and_then(Object::as_i64)
-            .unwrap_or(8)
-            != 8
-        {
-            return false;
-        }
-        if !predictor_is_none(stream.dict.get(b"DecodeParms")) {
-            return false;
-        }
-        let color_space = stream
-            .dict
-            .get(b"ColorSpace")
-            .and_then(Object::as_name)
-            .unwrap_or(b"");
-        let mut pixels = match stream.decompressed_content_with_limit(128 * 1024 * 1024) {
-            Ok(bytes) => bytes,
-            Err(_) => return false,
-        };
-        if color_space == b"DeviceRGB" {
-            let needed = (width as usize)
-                .saturating_mul(height as usize)
-                .saturating_mul(3);
-            if pixels.len() < needed {
-                return false;
-            }
-            pixels.truncate(needed);
-            match image::RgbImage::from_raw(width as u32, height as u32, pixels) {
-                Some(buffer) => DynamicImage::ImageRgb8(buffer),
-                None => return false,
-            }
-        } else if color_space == b"DeviceGray" {
-            let needed = (width as usize).saturating_mul(height as usize);
-            if pixels.len() < needed {
-                return false;
-            }
-            pixels.truncate(needed);
-            match image::GrayImage::from_raw(width as u32, height as u32, pixels) {
-                Some(buffer) => DynamicImage::ImageLuma8(buffer),
-                None => return false,
-            }
-        } else {
-            return false;
-        }
-    } else {
-        return false;
-    };
-
-    let (image, resized) = match max_dimension {
-        Some(limit) if width.max(height) > i64::from(limit) => (
-            image.resize(limit, limit, image::imageops::FilterType::Lanczos3),
-            true,
-        ),
-        _ => (image, false),
-    };
-    let gray = matches!(image, DynamicImage::ImageLuma8(_));
-    let (new_width, new_height) = image.dimensions();
-    let rgb = image.to_rgb8();
-    let mut encoded = Vec::new();
-    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, quality);
-    if encoder.encode_image(&DynamicImage::ImageRgb8(rgb)).is_err() {
-        return false;
-    }
-    if !resized && encoded.len() + 64 >= stream.content.len() {
-        return false;
-    }
-
-    stream.dict.set("Filter", "DCTDecode");
-    stream.dict.remove(b"DecodeParms");
-    stream
-        .dict
-        .set("ColorSpace", if gray { "DeviceGray" } else { "DeviceRGB" });
-    stream.dict.set("BitsPerComponent", 8i64);
-    if resized {
-        stream.dict.set("Width", i64::from(new_width));
-        stream.dict.set("Height", i64::from(new_height));
-    }
-    stream.set_content(encoded);
-    true
 }
 
 fn predictor_is_none(value: Result<&Object, lopdf::Error>) -> bool {
@@ -850,15 +1193,7 @@ mod tests {
         document.trailer.set("Root", catalog_id);
         document.save(&input).unwrap();
 
-        let report = squeeze_file(
-            &input,
-            Some(&dir),
-            &Options {
-                target_mb: 1.0,
-                allow_resize: false,
-            },
-        )
-        .unwrap();
+        let report = squeeze_file(&input, Some(&dir), &Options { target_mb: 1.0 }).unwrap();
         assert_eq!(report.images_seen, 1);
         assert_eq!(report.images_changed, 1);
         assert!(report.output_bytes < report.original_bytes);
@@ -867,6 +1202,60 @@ mod tests {
             .get_pages()
             .len();
         assert_eq!(pages, 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn numbers_outputs_without_overwriting_existing_files() {
+        let dir = temp_dir("naming");
+        let input = dir.join("sample.docx");
+        write_docx(&input, &noisy_png(240, 180));
+
+        let first = squeeze_file(&input, Some(&dir), &Options::default()).unwrap();
+        assert_eq!(
+            first.output.file_name().unwrap().to_str().unwrap(),
+            "sample_1.docx"
+        );
+        let second = squeeze_file(&input, Some(&dir), &Options::default()).unwrap();
+        assert_eq!(
+            second.output.file_name().unwrap().to_str().unwrap(),
+            "sample_2.docx"
+        );
+
+        let existing = dir.join("sample_3.docx");
+        fs::write(&existing, b"keep me").unwrap();
+        let third = squeeze_file(&input, Some(&dir), &Options::default()).unwrap();
+        assert_eq!(
+            third.output.file_name().unwrap().to_str().unwrap(),
+            "sample_4.docx"
+        );
+        assert_eq!(fs::read(&existing).unwrap(), b"keep me");
+        assert!(input.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keeps_the_smallest_result_even_when_the_target_is_unreachable() {
+        let dir = temp_dir("unreachable");
+        let input = dir.join("sample.docx");
+        let mut image = image::RgbaImage::new(700, 600);
+        let mut state = 0x51a7_3c29u32;
+        for (_, _, pixel) in image.enumerate_pixels_mut() {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = (state >> 16) as u8;
+            *pixel = image::Rgba([noise, noise.wrapping_mul(3), noise ^ 0x5a, noise | 1]);
+        }
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(image.as_raw(), 700, 600, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        write_docx(&input, &png);
+
+        let report = squeeze_file(&input, Some(&dir), &Options { target_mb: 0.1 }).unwrap();
+        assert!(report.output.is_file());
+        assert_eq!(report.images_changed, 0);
+        assert!(!report.under_target());
+        assert!(report.summary().contains("smallest possible result"));
         let _ = fs::remove_dir_all(&dir);
     }
 

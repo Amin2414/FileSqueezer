@@ -1,2 +1,5 @@
 /target/
 /dist/
+/explorer/target/
+/installer/target/
+/tmp-test/

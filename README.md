@@ -1,46 +1,70 @@
 # FileSqueezer
 
-Office (`.xlsx`, `.docx`, `.pptx`) və PDF fayllarını ölçü limitindən (susmaya görə **5 MB**) aşağı salan Windows masaüstü proqramı. Faylın içindəki şəkillər yenidən sıxılır; vərəqlər, slaydlar, mətn, düsturlar, səhifələr və şəkillər faylda qalır. Orijinal fayl heç vaxt dəyişdirilmir — yanında yeni `*_squeezed` nüsxəsi yazılır.
+Office (`.xlsx`, `.docx`, `.pptx` və s.) və PDF fayllarını ölçü limitindən (susmaya görə **5 MB**) aşağı salan Windows masaüstü proqramı. Faylın içindəki şəkillər yenidən sıxılır; vərəqlər, slaydlar, mətn, düsturlar, səhifələr və şəkillər faylda qalır. Orijinal fayl heç vaxt dəyişdirilmir — yanında `<ad>_1.<uzantı>`, `<ad>_2.<uzantı>`, ... adı ilə yeni nüsxə yazılır.
+
+Müəllif: **Amin İsmayılov** (`M2026201206`, qrup `M656a2`).
 
 ## Xüsusiyyətlər
 
 - Dəstəklənən formatlar: `.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.docx`, `.docm`, `.dotx`, `.dotm`, `.pptx`, `.pptm`, `.potx`, `.ppsx`, `.pdf`.
+- Köhnə ikili formatlar (`.xls`, `.doc`, `.ppt`) dəstəklənmir.
 - **OOXML** paketlərində (`word/media`, `xl/media`, `ppt/media`):
   - Şəffaf olmayan PNG/BMP fotoşəkillər yüksək keyfiyyətli JPEG-ə çevrilir.
   - JPEG-lər yenidən sıxılır.
   - `.rels` əlaqələri və `[Content_Types].xml` avtomatik yenilənir.
   - Şəffaflığı olan PNG-lər və digər bütün fayllar toxunulmaz qalır.
 - **PDF** fayllarında şəkil XObject-ləri yerində yenidən sıxılır; mətn və vektor qrafika dəyişmir. Maskalar, CMYK və dəstəklənməyən rəng fəzaları toxunulmur.
-- Keyfiyyət pilləkəni: `92 → 88 → 84 → 78 → 72 → 64 → 56`. Nəticə hədəfə sığana qədər aşağı keyfiyyət yoxlanılır.
-- İstəyə görə çox böyük şəkillərin ölçüsünü kiçiltmə (`3200 → 2400 → 1800 → 1400 px`), susmaya görə söndürülüb.
-- Fayl sürüşdürüb buraxmaq (drag & drop) və komanda sətrindən fayl açmaq dəstəklənir.
-- GitHub release-ləri vasitəsilə avtomatik yeniləmə yoxlaması və tək kliklə yeniləmə.
-- Azərbaycanca interfeys.
+- Keyfiyyət pilləkəni: `92 → 88 → 84 → 78 → 72 → 64 → 56 → 48 → 40 → 32 → 24 → 16`.
+- Şəkillərin maksimum ölçüsü addım-addım azaldılır: `2400 → 1900 → 1500 → 1150 → 900 → 700 → 540 → 420 → 320 → 240 → 180 px` (əvvəlcə tam ölçü yoxlanılır).
+- Hədəf ölçüyə çatmaq mümkün olmadıqda belə proqram ən kiçik mümkün nəticəni yazır və bunu "Maksimum sıxıldı" kimi göstərir.
+- Faylın yanında boş olmayan ilk nömrə seçilir: `hesabat_1.pdf`, `hesabat_2.pdf`, `hesabat_3.pdf`, ... Mövcud fayllar heç vaxt üzərinə yazılmır.
+- Çoxfayllı növbə: bir neçə fayl seçib sıxmaq, sürüşdürüb buraxmaq və ya Explorer-də çoxseçimlə sağ düymə menyusundan istifadə etmək olar.
+
+## Quraşdırma (Windows 11)
+
+1. `FileSqueezerSetup.exe` faylını işə salın (UAC təsdiqi tələb olunur).
+2. Proqram `%LOCALAPPDATA%\Programs\FileSqueezer` qovluğuna quraşdırılır, iş masası və Başlat menyusunda qısayollar yaradılır.
+3. Quraşdırma zamanı imzalama sertifikatı sistemə etibar edilir və **sparse MSIX** paketi qeydiyyata alınır. Bunun sayəsində Explorer-də ilk sağ klikdən (Windows 11-in yeni menyusundan) **"FileSqueezer ilə sıx"** funksiyası görünür.
+4. Əlavə olaraq `HKCU` altında klassik shell əmrləri də yazılır (köhnə menyu və digər görünüşlər üçün ehtiyat).
 
 ## İstifadə
 
-1. `FileSqueezer.exe` faylını işə salın.
-2. Office və ya PDF faylını seçin (və ya pəncərəyə sürüşdürün).
-3. Çıxış qovluğu boşdursa, nəticə giriş faylının yanında `ad_squeezed.<uzantı>` kimi yazılır.
-4. Hədəf ölçünü (MB) təyin edin və **Faylı sıx** düyməsini basın.
-5. Nəticədə hədəfə çatılıbsa yaşıl, çatılmayıbsa narıncı kart göstərilir; `Faylı göstər` və `Qovluğu aç` düymələri ilə nəticəni aça bilərsiniz.
+- **Explorer sağ düymə menyusu:** dəstəklənən fayl (və ya bir neçə fayl) seçin → sağ düymə → **"FileSqueezer ilə sıx"**. Proqram açılır, növbə avtomatik başlayır və nəticələri mənbə faylın yanına yazır.
+- **GUI:** `FileSqueezer.exe` faylını açın, faylları sürüşdürüb buraxın və ya "Fayl əlavə et..." düyməsini basın, istəsəniz çıxış qovluğunu və hədəf MB dəyərini dəyişin, sonra **"Sıx"** düyməsini basın.
+- **Əmr sətri:** `FileSqueezer.exe --squeeze "C:\yol\fayl.pdf" [daha çox fayl...]` — proqram açılır və göstərilən faylları növbəyə əlavə edib avtomatik sıxır.
 
-## Məhdudiyyətlər
+Nəticə fayllar:
 
-- Köhnə binar formatlar (`.xls`, `.doc`, `.ppt`) dəstəklənmir — onları əvvəlcə `.xlsx`, `.docx` və ya `.pptx` kimi saxlayın.
-- Şifrəli və ya zədələnmiş PDF-lər aça bilməz; bu halda aydın xəta mesajı göstərilir.
-- Şəffaf PNG-lər və CMYK JPEG-lər keyfiyyət itkisinin qarşısını almaq üçün olduğu kimi saxlanılır.
-
-## Yeniləmə
-
-Proqram işə düşəndə GitHub-dakı ən son release-i yoxlayır (`Amin2414/FileSqueezer`). Yeni versiya varsa, yuxarıda banner görünür; **Yenilə** düyməsi `FileSqueezer.exe` faylını yükləyir və proqram bağlandıqdan sonra köhnə faylı əvəz edib yeni versiyanı işə salır.
-
-## Quraşdırma və yığım
-
-```powershell
-cargo test
-cargo build --release
-# nəticə: target\release\FileSqueezer.exe
+```
+C:\sened\hesabat.pdf   →  C:\sened\hesabat_1.pdf
+C:\sened\hesabat.pdf   →  C:\sened\hesabat_2.pdf
 ```
 
-Release yaratmaq üçün `vX.Y.Z` teqi ilə GitHub release-ə `FileSqueezer.exe` və `FileSqueezer-win64.zip` asset-lərini əlavə edin.
+- **Portativ istifadə:** `FileSqueezer.exe` təkbaşına da işləyir (`.msix` və Explorer inteqrasiyası olmadan, yalnız GUI/CLI).
+- **Yeniləmə:** Proqram GitHub-dakı ən son release-i yoxlayır və `FileSqueezer.exe` faylını avtomatik yeniləyə bilir.
+- **Silinmə:** Windows "Tətbiqlər" bölməsindən və ya quraşdırma qovluğundakı `FileSqueezerSetup.exe --uninstall` əmri ilə (səssiz rejim: `/S`) bütün fayllar, MSIX paketi, sertifikat və qeydiyyat yazıları silinir.
+
+## Qurulma (developer)
+
+Tələblər: Rust (MSVC toolchain), Windows 10/11 SDK (`rc.exe`, `makeappx.exe`, `signtool.exe`) və `Cert:\CurrentUser\My` anbarında kod imzalama sertifikatı (susmaya görə barmaq izi `36E3879509142401F8956EA5BAC2CFA8674FF1B5`, `FS_SIGN_THUMBPRINT` ilə dəyişdirilə bilər).
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1
+```
+
+Skript formatlaşdırma, testlər, release build-lər, MSIX qablaşdırma/imzalama və `FileSqueezerSetup.exe` hazırlanmasını yerinə yetirir. Nəticələr `dist\` qovluğunda olur:
+
+- `FileSqueezerSetup.exe` — quraşdırıcı/silinmə proqramı
+- `FileSqueezer.exe` — əsas GUI/CLI proqramı
+- `FileSqueezerExplorer.dll` — Explorer `IExplorerCommand` COM serveri
+- `FileSqueezer.msix` — imzalanmış sparse MSIX paketi
+- `FileSqueezer.ico`, `FileSqueezer.cer` — ikon və açıq sertifikat
+- `FileSqueezer-win64.zip` — portativ ZIP
+
+## Layihə strukturu
+
+- `src\` — GUI (`main.rs`), sıxma məntiqi (`squeeze.rs`), yeniləmə (`update.rs`)
+- `explorer\` — Windows 11 üst səviyyə kontekst menyusu üçün COM DLL (`IExplorerCommand`)
+- `installer\` — `FileSqueezerSetup.exe` quraşdırıcı/silinmə proqramı (payload Rust binary daxilində ZIP kimi saxlanılır)
+- `assets\` — logo/ikon, manifestlər, sparse MSIX manifesti, sertifikat
+- `scripts\build-release.ps1` — tam release pipeline

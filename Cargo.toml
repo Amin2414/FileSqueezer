@@ -1,6 +1,6 @@
 [package]
 name = "file-squeezer"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "FileSqueezer - shrink Office and PDF files under a size limit by recompressing embedded pictures"
 license = "MIT"
