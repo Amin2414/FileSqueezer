@@ -2,9 +2,9 @@
 //!
 //! This DLL implements `IExplorerCommand` and is registered as a COM
 //! surrogate server inside the sparse MSIX package. Windows 11 then shows
-//! the command in Explorer's top-level right-click menu (the first click,
-//! not only under "Show more options"). The legacy registry verbs installed
-//! by the setup program call the GUI application directly as a fallback.
+//! the command in Explorer's top-level right-click menu (the first click)
+//! and Windows 11 also copies it into "Show more options", so no separate
+//! classic registry verb is registered (that would list it twice there).
 //!
 //! The implementation uses raw COM vtables so the DLL has no runtime
 //! dependencies and stays small.

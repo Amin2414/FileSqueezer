@@ -29,7 +29,7 @@ Müəllif: **Amin İsmayılov** (`M2026201206`, qrup `M656a2`).
 1. `FileSqueezerSetup.exe` faylını işə salın (UAC təsdiqi tələb olunur).
 2. Proqram `%LOCALAPPDATA%\Programs\FileSqueezer` qovluğuna quraşdırılır, iş masası və Başlat menyusunda qısayollar yaradılır.
 3. Quraşdırma zamanı imzalama sertifikatı sistemə etibar edilir və **sparse MSIX** paketi qeydiyyata alınır. Bunun sayəsində Explorer-də ilk sağ klikdən (Windows 11-in yeni menyusundan) **"FileSqueezer ilə sıx"** funksiyası görünür.
-4. Əlavə olaraq `HKCU` altında klassik shell əmrləri də yazılır (köhnə menyu və digər görünüşlər üçün ehtiyat).
+4. Köhnə versiyaların yazdığı klassik `HKCU` shell əmrləri təmizlənir; Windows 11 paket əmrini "Show more options" menyusuna da özü əlavə etdiyi üçün eyni əmr iki dəfə görünmür.
 
 ## İstifadə
 

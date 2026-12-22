@@ -10,7 +10,9 @@
 //!   (and Root) stores so the signed sparse package is accepted,
 //! * registers the signed sparse MSIX package with its external location
 //!   (this provides the Windows 11 top-level Explorer context menu),
-//! * adds classic HKCU shell verbs as a fallback for other menu surfaces,
+//! * removes classic HKCU shell verbs left by older versions (Windows 11
+//!   already copies the packaged command into "Show more options", so keeping
+//!   both registrations showed the command twice there),
 //! * creates Desktop and Start-Menu shortcuts,
 //! * registers an Apps & Features uninstall entry.
 //!
@@ -300,7 +302,8 @@ Add-AppxPackage -Path '{msix}' -ExternalLocation '{dir}' -ErrorAction Stop
     );
     run_powershell(&appx_script)?;
 
-    register_verbs(&dir)?;
+    // The signed sparse package is the only context-menu registration.
+    unregister_verbs();
 
     let shortcut_script = format!(
         r#"
@@ -340,29 +343,6 @@ foreach ($folder in @([Environment]::GetFolderPath('Desktop'), [Environment]::Ge
             "FileSqueezer Setup",
             MB_OK | MB_ICONINFORMATION,
         );
-    }
-    Ok(())
-}
-
-fn register_verbs(dir: &Path) -> Result<(), String> {
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let icon = dir.join("FileSqueezer.ico");
-    let exe = dir.join("FileSqueezer.exe");
-    let exe_text = format!("\"{}\" --squeeze \"%1\"", exe.display());
-    for ext in EXTENSIONS {
-        let base = format!(r"Software\Classes\SystemFileAssociations\.{ext}\shell\FileSqueezer");
-        let (key, _) = hkcu
-            .create_subkey(&base)
-            .map_err(|error| format!("Reyestr açarı yaradıla bilmədi ({base}): {error}"))?;
-        let _ = key.set_value("", &"FileSqueezer ilə sıx");
-        let _ = key.set_value("Icon", &icon.to_string_lossy().to_string());
-        let _ = key.set_value("MultiSelectModel", &"Player");
-        let (command, _) = hkcu
-            .create_subkey(format!(r"{base}\command"))
-            .map_err(|error| format!("Reyestr əmri yaradıla bilmədi ({base}): {error}"))?;
-        command
-            .set_value("", &exe_text)
-            .map_err(|error| format!("Reyestr dəyəri yazıla bilmədi ({base}): {error}"))?;
     }
     Ok(())
 }
