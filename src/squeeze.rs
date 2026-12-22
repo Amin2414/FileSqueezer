@@ -16,12 +16,31 @@ use std::fs::{self, File};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
-use image::{DynamicImage, GenericImageView, ImageFormat};
+use image::{DynamicImage, GenericImageView, ImageDecoder, ImageFormat};
 use lopdf::{Dictionary, Object, ObjectId, Stream};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 pub const DEFAULT_TARGET_MB: f64 = 5.0;
+
+/// JPEG quality ladder, from best to smallest.
+const QUALITIES: &[u8] = &[92, 88, 84, 78, 72, 64, 56, 48, 40, 32, 24, 16];
+
+/// Picture dimension ladder. `None` means "keep the original size".
+const DIMENSIONS: &[Option<u32>] = &[
+    None,
+    Some(2400),
+    Some(1900),
+    Some(1500),
+    Some(1150),
+    Some(900),
+    Some(700),
+    Some(540),
+    Some(420),
+    Some(320),
+    Some(240),
+    Some(180),
+];
 
 /// Error string returned when the caller's cancellation callback asks the
 /// squeeze to stop.  Callers can test it with [`is_cancelled_error`].
@@ -42,7 +61,7 @@ fn ensure_not_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), String> {
 /// File types whose embedded pictures can be recompressed safely.
 pub const SUPPORTED_EXTENSIONS: &[&str] = &[
     "xlsx", "xlsm", "xltx", "xltm", "docx", "docm", "dotx", "dotm", "pptx", "pptm", "potx", "ppsx",
-    "pdf",
+    "pdf", "png", "jpg", "jpeg",
 ];
 
 #[derive(Clone, Debug)]
@@ -133,6 +152,12 @@ pub fn extension(path: &Path) -> String {
 
 pub fn is_supported(path: &Path) -> bool {
     SUPPORTED_EXTENSIONS.contains(&extension(path).as_str())
+}
+
+/// Standalone picture files (`.png`, `.jpg`, `.jpeg`) are re-encoded directly
+/// instead of being unpacked from a document.
+pub fn is_image(path: &Path) -> bool {
+    matches!(extension(path).as_str(), "png" | "jpg" | "jpeg")
 }
 
 /// Suggested output path. The result is written next to the source (or into
@@ -283,21 +308,8 @@ pub fn squeeze_file_with_progress(
     // pixel dimensions, without any lower bound other than readability, so
     // the program always produces the smallest result it can. For every
     // resolution the highest quality that still meets the target is chosen.
-    let qualities: &[u8] = &[92, 88, 84, 78, 72, 64, 56, 48, 40, 32, 24, 16];
-    let dimensions: &[Option<u32>] = &[
-        None,
-        Some(2400),
-        Some(1900),
-        Some(1500),
-        Some(1150),
-        Some(900),
-        Some(700),
-        Some(540),
-        Some(420),
-        Some(320),
-        Some(240),
-        Some(180),
-    ];
+    let qualities = QUALITIES;
+    let dimensions = DIMENSIONS;
 
     let temp = temporary_path(&output);
     let best_temp = output.with_file_name(format!(
@@ -310,6 +322,16 @@ pub fn squeeze_file_with_progress(
     ));
 
     let inner = || -> Result<Report, String> {
+        if is_image(input) {
+            return squeeze_image(
+                input,
+                &output,
+                original_bytes,
+                target_bytes,
+                progress,
+                cancelled,
+            );
+        }
         progress(0.0, "Hazırlanır...");
         ensure_not_cancelled(cancelled)?;
         let mut pdf_job = if ext == "pdf" {
@@ -459,6 +481,173 @@ pub fn squeeze_file_with_progress(
             Err(error)
         }
     }
+}
+
+/// Squeezes a standalone `.png`, `.jpg` or `.jpeg` picture. The picture is
+/// decoded once, then re-encoded with the same file format while the quality
+/// and the pixel dimensions are lowered until the target size is reached.
+/// Transparency and the original orientation are preserved.
+fn squeeze_image(
+    input: &Path,
+    output: &Path,
+    original_bytes: u64,
+    target_bytes: u64,
+    progress: &dyn Fn(f32, &str),
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Report, String> {
+    let ext = extension(input);
+    let format = match ext.as_str() {
+        "png" => ImageFormat::Png,
+        "jpg" | "jpeg" => ImageFormat::Jpeg,
+        _ => return Err(format!("Unsupported picture type .{ext}.")),
+    };
+
+    progress(0.02, "Şəkil oxunur...");
+    ensure_not_cancelled(cancelled)?;
+    let reader = image::ImageReader::open(input)
+        .map_err(|e| format!("{} açıla bilmədi: {e}", input.display()))?
+        .with_guessed_format()
+        .map_err(|e| format!("{} formatı oxunmadı: {e}", input.display()))?;
+    let mut decoder = reader
+        .into_decoder()
+        .map_err(|e| format!("{} şəkli oxunmadı: {e}", input.display()))?;
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut source = DynamicImage::from_decoder(decoder)
+        .map_err(|e| format!("{} şəkli açıla bilmədi: {e}", input.display()))?;
+    source.apply_orientation(orientation);
+    let (width, height) = source.dimensions();
+    if width == 0 || height == 0 {
+        return Err("Şəklin ölçüsü sıfırdır.".to_string());
+    }
+    if u64::from(width) * u64::from(height) > 120_000_000 {
+        return Err(format!("Şəkil çox böyükdür ({}×{} px).", width, height));
+    }
+    ensure_not_cancelled(cancelled)?;
+
+    // `best` keeps the smallest result seen so far, `reachable` the largest
+    // picture that still fits under the target.
+    let mut best: Option<(Vec<u8>, u8, Option<u32>)> = None;
+    let mut reachable: Option<(Vec<u8>, u8, Option<u32>)> = None;
+    let total_steps = DIMENSIONS.len().max(1) as f32;
+
+    'dimensions: for (step, &dim) in DIMENSIONS.iter().enumerate() {
+        ensure_not_cancelled(cancelled)?;
+        let effective = dim.filter(|limit| width.max(height) > *limit);
+        let resized = effective
+            .map(|limit| source.resize(limit, limit, image::imageops::FilterType::Lanczos3));
+        let picture = resized.as_ref().unwrap_or(&source);
+        let base = 0.05 + 0.85 * (step as f32 / total_steps);
+
+        if format == ImageFormat::Png {
+            // PNG is lossless, so only the pixel dimensions can make it
+            // smaller. The encoder itself always uses the best compression.
+            progress(base, "Şəkil sıxılır...");
+            let encoded = encode_image(picture, format, 100)?;
+            if encoded.len() as u64 <= target_bytes {
+                reachable = Some((encoded, 100, effective));
+                break 'dimensions;
+            }
+            if best
+                .as_ref()
+                .map(|current| encoded.len() < current.0.len())
+                .unwrap_or(true)
+            {
+                best = Some((encoded, 100, effective));
+            }
+            continue;
+        }
+
+        let lowest_quality = *QUALITIES.last().unwrap_or(&16);
+        progress(base, "Şəkil sıxılır...");
+        let low = encode_image(picture, format, lowest_quality)?;
+        if low.len() as u64 > target_bytes {
+            if best
+                .as_ref()
+                .map(|current| low.len() < current.0.len())
+                .unwrap_or(true)
+            {
+                best = Some((low, lowest_quality, effective));
+            }
+            continue;
+        }
+
+        // The target is reachable at this resolution: binary search for the
+        // highest quality that still meets it.
+        let mut chosen = (low, lowest_quality);
+        let mut left = 0usize;
+        let mut right = QUALITIES.len().saturating_sub(1);
+        while left < right {
+            ensure_not_cancelled(cancelled)?;
+            let mid = (left + right) / 2;
+            let candidate = encode_image(picture, format, QUALITIES[mid])?;
+            if candidate.len() as u64 <= target_bytes {
+                chosen = (candidate, QUALITIES[mid]);
+                right = mid;
+            } else {
+                left = mid + 1;
+            }
+        }
+        reachable = Some((chosen.0, chosen.1, effective));
+        break 'dimensions;
+    }
+
+    ensure_not_cancelled(cancelled)?;
+    let (mut bytes, mut quality, mut max_dimension) = reachable
+        .or(best)
+        .ok_or_else(|| "Şəkil sıxıla bilmədi.".to_string())?;
+    let mut changed = true;
+    if bytes.len() as u64 >= original_bytes {
+        // Never inflate a picture that is already as small as it can be.
+        bytes = fs::read(input).map_err(|e| format!("{} oxuna bilmədi: {e}", input.display()))?;
+        quality = 100;
+        max_dimension = None;
+        changed = false;
+    }
+
+    progress(0.95, "Nəticə yazılır...");
+    ensure_not_cancelled(cancelled)?;
+    fs::write(output, &bytes).map_err(|e| format!("{} yazıla bilmədi: {e}", output.display()))?;
+    progress(1.0, "Hazır");
+
+    Ok(Report {
+        input: input.to_path_buf(),
+        output: output.to_path_buf(),
+        original_bytes,
+        output_bytes: bytes.len() as u64,
+        target_bytes,
+        images_seen: 1,
+        images_changed: usize::from(changed),
+        quality,
+        max_dimension,
+    })
+}
+
+fn encode_image(image: &DynamicImage, format: ImageFormat, quality: u8) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    match format {
+        ImageFormat::Png => {
+            let encoder = image::codecs::png::PngEncoder::new_with_quality(
+                &mut bytes,
+                image::codecs::png::CompressionType::Best,
+                image::codecs::png::FilterType::Adaptive,
+            );
+            image
+                .write_with_encoder(encoder)
+                .map_err(|e| format!("PNG kodlanmadı: {e}"))?;
+        }
+        ImageFormat::Jpeg => {
+            let rgb = image.to_rgb8();
+            let mut encoder =
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality);
+            encoder
+                .encode_image(&DynamicImage::ImageRgb8(rgb))
+                .map_err(|e| format!("JPEG kodlanmadı: {e}"))?;
+        }
+        _ => return Err("Dəstəklənməyən şəkil formatı.".to_string()),
+    }
+    Ok(bytes)
 }
 
 fn replace_file(source: &Path, target: &Path) -> Result<(), String> {
@@ -1415,6 +1604,61 @@ mod tests {
         assert_eq!(report.images_changed, 0);
         assert!(!report.under_target());
         assert!(report.summary().contains("smallest possible result"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn squeezes_a_standalone_png_and_keeps_transparency() {
+        let dir = temp_dir("standalone-png");
+        let input = dir.join("photo.png");
+        let mut image = image::RgbaImage::new(640, 480);
+        let mut state = 0x7f4a_7c15u32;
+        for (x, y, pixel) in image.enumerate_pixels_mut() {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = (state >> 16) as u8;
+            *pixel = image::Rgba([noise, noise ^ 0x3c, (x + y) as u8, 128 + (x % 120) as u8]);
+        }
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(image.as_raw(), 640, 480, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        fs::write(&input, &png).unwrap();
+
+        let report = squeeze_file(&input, Some(&dir), &Options::default()).unwrap();
+        assert_eq!(
+            report.output.file_name().unwrap().to_str().unwrap(),
+            "photo_1.png"
+        );
+        assert!(is_image(&report.output));
+        assert_eq!(report.images_seen, 1);
+        assert!(report.output_bytes <= report.original_bytes);
+        assert!(report.output_bytes < report.original_bytes);
+        let decoded = image::open(&report.output).unwrap();
+        assert_eq!(decoded.dimensions(), (640, 480));
+        assert_eq!(
+            decoded.to_rgba8().get_pixel(10, 10),
+            image.get_pixel(10, 10)
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn squeezes_a_standalone_jpeg_to_the_target() {
+        let dir = temp_dir("standalone-jpg");
+        let input = dir.join("photo.JPG");
+        fs::write(&input, noisy_jpeg(900, 700, 96)).unwrap();
+
+        let report = squeeze_file(&input, Some(&dir), &Options { target_mb: 0.25 }).unwrap();
+        assert_eq!(
+            report.output.file_name().unwrap().to_str().unwrap(),
+            "photo_1.JPG"
+        );
+        assert!(report.output_bytes < report.original_bytes);
+        assert!(report.under_target());
+        assert_eq!(report.images_seen, 1);
+        assert_eq!(report.images_changed, 1);
+        let decoded = image::open(&report.output).unwrap();
+        assert!(decoded.dimensions().0 > 0);
         let _ = fs::remove_dir_all(&dir);
     }
 

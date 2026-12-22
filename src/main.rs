@@ -554,15 +554,37 @@ fn create_result_subfolder(parent: &Path) -> Result<PathBuf, String> {
     }
 }
 
-fn finish_folder_after_run(folder: Option<PathBuf>, completed: usize) {
-    let Some(folder) = folder else {
-        return;
-    };
-    if completed > 0 {
-        open_in_explorer(&folder, false);
-    } else {
-        let _ = std::fs::remove_dir(&folder);
+/// Opens Explorer where the run wrote its results. When exactly one file was
+/// produced it is selected (`/select`), so the user immediately sees the new
+/// `<stem>_1` file; for several files the result folder is opened. Returns the
+/// revealed path, if any.
+fn open_run_results(queue: &[QueueItem], created_folder: Option<PathBuf>) -> Option<PathBuf> {
+    let outputs: Vec<PathBuf> = queue
+        .iter()
+        .filter(|item| item.state == ItemState::Done)
+        .filter_map(|item| item.report.as_ref().map(|report| report.output.clone()))
+        .collect();
+    if outputs.is_empty() {
+        if let Some(folder) = created_folder {
+            let _ = std::fs::remove_dir(&folder);
+        }
+        return None;
     }
+    if outputs.len() == 1 {
+        let path = outputs[0].clone();
+        open_in_explorer(&path, true);
+        return Some(path);
+    }
+    if let Some(folder) = created_folder {
+        open_in_explorer(&folder, false);
+        return Some(folder);
+    }
+    let folder = outputs[0]
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| outputs[0].clone());
+    open_in_explorer(&folder, false);
+    Some(folder)
 }
 
 struct Startup {
@@ -610,6 +632,8 @@ struct FileSqueezerApp {
     theme: Theme,
     zoom_percent: u32,
     settings_open: bool,
+    settings_rect: Option<egui::Rect>,
+    settings_button_rect: Option<egui::Rect>,
     opened_at: Option<f64>,
     open_folder_after_run: Option<PathBuf>,
     status: String,
@@ -664,6 +688,8 @@ impl FileSqueezerApp {
             theme: settings.theme,
             zoom_percent: settings.zoom_percent,
             settings_open: false,
+            settings_rect: None,
+            settings_button_rect: None,
             opened_at: None,
             open_folder_after_run: None,
             status: String::new(),
@@ -750,12 +776,13 @@ impl FileSqueezerApp {
         let dialog = rfd::FileDialog::new()
             .set_title("Sıxılacaq faylları seçin")
             .add_filter(
-                "Office və PDF",
+                "Office, PDF və şəkillər",
                 &[
                     "xlsx", "xlsm", "xltx", "xltm", "docx", "docm", "dotx", "dotm", "pptx", "pptm",
-                    "potx", "ppsx", "pdf",
+                    "potx", "ppsx", "pdf", "png", "jpg", "jpeg",
                 ],
             )
+            .add_filter("Şəkillər", &["png", "jpg", "jpeg"])
             .add_filter("Bütün fayllar", &["*"]);
         if let Some(paths) = dialog.pick_files() {
             self.add_files(paths);
@@ -778,7 +805,11 @@ impl FileSqueezerApp {
             return;
         }
         if self.queue.is_empty() {
-            self.set_status("Əvvəlcə Office və ya PDF faylı əlavə edin.", true, false);
+            self.set_status(
+                "Əvvəlcə Office, PDF və ya şəkil faylı əlavə edin.",
+                true,
+                false,
+            );
             return;
         }
         let explicit_output = {
@@ -996,6 +1027,20 @@ impl FileSqueezerApp {
         }
     }
 
+    /// Adds the folder (or the single output file) to the status line so the
+    /// user can see where the result went.
+    fn append_result_location(&mut self, shown: Option<PathBuf>) {
+        let Some(shown) = shown else {
+            return;
+        };
+        let label = if shown.is_dir() { "Qovluq" } else { "Nəticə" };
+        if !self.status.is_empty() {
+            self.status.push(' ');
+        }
+        self.status
+            .push_str(&format!("{label}: {}", shown.display()));
+    }
+
     fn handle_messages(&mut self) {
         while let Ok(message) = self.rx.try_recv() {
             match message {
@@ -1081,11 +1126,6 @@ impl FileSqueezerApp {
                                 item.state == ItemState::Done || item.state == ItemState::Failed
                             })
                             .count();
-                        let completed = self
-                            .queue
-                            .iter()
-                            .filter(|item| item.state == ItemState::Done)
-                            .count();
                         let pending = self
                             .queue
                             .iter()
@@ -1099,8 +1139,9 @@ impl FileSqueezerApp {
                                 done, pending
                             )
                         };
-                        finish_folder_after_run(open_folder, completed);
+                        let shown = open_run_results(&self.queue, open_folder);
                         self.set_status(text, false, true);
+                        self.append_result_location(shown);
                         continue;
                     }
                     let failures = self
@@ -1125,8 +1166,9 @@ impl FileSqueezerApp {
                                     .unwrap_or(false)
                         })
                         .count();
-                    finish_folder_after_run(open_folder, successes);
+                    let shown = open_run_results(&self.queue, open_folder);
                     self.finish_run_status(failures, below_target, successes);
+                    self.append_result_location(shown);
                 }
                 Msg::UpdateChecked(result) => {
                     self.update_checking = false;
@@ -1338,6 +1380,7 @@ impl FileSqueezerApp {
                                         ),
                                     )
                                     .on_hover_text("Mövzu və interfeys ölçüsü ayarları");
+                                    self.settings_button_rect = Some(response.rect);
                                     if response.clicked() {
                                         self.settings_open = !self.settings_open;
                                     }
@@ -1346,7 +1389,7 @@ impl FileSqueezerApp {
                         });
                         ui.label(
                             egui::RichText::new(
-                                "Office (.xlsx, .docx, .pptx) və PDF fayllarını ölçü limitinə sıxır. \
+                                "Office (.xlsx, .docx, .pptx), PDF və şəkil (.png, .jpg, .jpeg) fayllarını ölçü limitinə sıxır. \
                              Vərəqlər, slaydlar, mətn, düsturlar, səhifələr və şəkillər qalır; \
                              orijinal dəyişmir, yanında <ad>_1.<uzantı>, _2, ... yazılır.",
                             )
@@ -1508,14 +1551,23 @@ impl FileSqueezerApp {
                                             } else {
                                                 "hədəfə çatmadı, maksimum sıxıldı".to_string()
                                             };
+                                            let quality_label = if squeeze::is_image(&item.path) {
+                                                if squeeze::extension(&item.path) == "png" {
+                                                    "PNG itkisiz yenidən kodlandı".to_string()
+                                                } else {
+                                                    format!("JPEG keyfiyyəti {}", report.quality)
+                                                }
+                                            } else {
+                                                format!("JPEG keyfiyyəti {}", report.quality)
+                                            };
                                             ui.label(
                                                 egui::RichText::new(format!(
-                                                    "{} → {} ({}% azalma) · {} · JPEG keyfiyyəti {}",
+                                                    "{} → {} ({}% azalma) · {} · {}",
                                                     squeeze::format_bytes(report.original_bytes),
                                                     squeeze::format_bytes(report.output_bytes),
                                                     format!("{:.1}", report.saved_percent()),
                                                     outcome,
-                                                    report.quality
+                                                    quality_label
                                                 ))
                                                 .small(),
                                             );
@@ -1657,6 +1709,34 @@ impl FileSqueezerApp {
         });
     }
 
+    /// Clicking anywhere outside the settings window (and outside its
+    /// toggle button) dismisses the panel.
+    fn close_settings_on_outside_click(&mut self, ctx: &egui::Context) {
+        if !self.settings_open {
+            return;
+        }
+        let pointer = ctx.input(|input| {
+            if input.pointer.any_click() {
+                input.pointer.interact_pos()
+            } else {
+                None
+            }
+        });
+        let Some(pos) = pointer else {
+            return;
+        };
+        if self.settings_rect.map_or(false, |rect| rect.contains(pos)) {
+            return;
+        }
+        if self
+            .settings_button_rect
+            .map_or(false, |rect| rect.contains(pos))
+        {
+            return;
+        }
+        self.settings_open = false;
+    }
+
     fn settings_window(&mut self, ctx: &egui::Context) {
         let fade = ctx.animate_bool_with_time(
             egui::Id::unique("settings_window_fade"),
@@ -1675,7 +1755,7 @@ impl FileSqueezerApp {
             .stroke(egui::Stroke::new(1.0, p.accent_border.gamma_multiply(fade)))
             .corner_radius(10)
             .inner_margin(egui::Margin::same(12));
-        egui::Window::new("Görünüş ayarları")
+        let window = egui::Window::new("Görünüş ayarları")
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
@@ -1789,6 +1869,9 @@ impl FileSqueezerApp {
                     },
                 );
             });
+        if let Some(inner) = &window {
+            self.settings_rect = Some(inner.response.rect);
+        }
         if close {
             self.settings_open = false;
         }
@@ -1824,6 +1907,7 @@ impl eframe::App for FileSqueezerApp {
         }
 
         let ctx = ui.ctx().clone();
+        self.close_settings_on_outside_click(&ctx);
         self.handle_messages();
         self.handle_dropped_files(&ctx);
 

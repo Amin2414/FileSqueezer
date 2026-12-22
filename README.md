@@ -1,13 +1,14 @@
 # FileSqueezer
 
-Office (`.xlsx`, `.docx`, `.pptx` və s.) və PDF fayllarını ölçü limitindən (susmaya görə **5 MB**) aşağı salan Windows masaüstü proqramı. Faylın içindəki şəkillər yenidən sıxılır; vərəqlər, slaydlar, mətn, düsturlar, səhifələr və şəkillər faylda qalır. Orijinal fayl heç vaxt dəyişdirilmir — yanında `<ad>_1.<uzantı>`, `<ad>_2.<uzantı>`, ... adı ilə yeni nüsxə yazılır.
+Office (`.xlsx`, `.docx`, `.pptx` və s.), PDF və şəkil (`.png`, `.jpg`, `.jpeg`) fayllarını ölçü limitindən (susmaya görə **5 MB**) aşağı salan Windows masaüstü proqramı. Faylın içindəki şəkillər yenidən sıxılır; vərəqlər, slaydlar, mətn, düsturlar, səhifələr və şəkillər faylda qalır. Orijinal fayl heç vaxt dəyişdirilmir — yanında `<ad>_1.<uzantı>`, `<ad>_2.<uzantı>`, ... adı ilə yeni nüsxə yazılır.
 
 Müəllif: **Amin İsmayılov**.
 
 ## Xüsusiyyətlər
 
-- Dəstəklənən formatlar: `.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.docx`, `.docm`, `.dotx`, `.dotm`, `.pptx`, `.pptm`, `.potx`, `.ppsx`, `.pdf`.
+- Dəstəklənən formatlar: `.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.docx`, `.docm`, `.dotx`, `.dotm`, `.pptx`, `.pptm`, `.potx`, `.ppsx`, `.pdf`, `.png`, `.jpg`, `.jpeg`.
 - Köhnə ikili formatlar (`.xls`, `.doc`, `.ppt`) dəstəklənmir.
+- **Şəkil faylları** (`.png`, `.jpg`, `.jpeg`) birbaşa öz formatında yenidən kodlanır: JPEG-lərdə keyfiyyət və ölçü pilləkəni tətbiq olunur, PNG-lər itkisiz sıxılır və lazım gələrsə kiçildilir. Şəffaflıq və orijinal orientasiya qorunur; şəkil kiçilmirsə, orijinalın surəti yazılır.
 - **OOXML** paketlərində (`word/media`, `xl/media`, `ppt/media`):
   - Şəffaf olmayan PNG/BMP fotoşəkillər yüksək keyfiyyətli JPEG-ə çevrilir.
   - JPEG-lər yenidən sıxılır.
@@ -18,11 +19,12 @@ Müəllif: **Amin İsmayılov**.
 - Şəkillərin maksimum ölçüsü addım-addım azaldılır: `2400 → 1900 → 1500 → 1150 → 900 → 700 → 540 → 420 → 320 → 240 → 180 px` (əvvəlcə tam ölçü yoxlanılır).
 - Hədəf ölçüyə çatmaq mümkün olmadıqda belə proqram ən kiçik mümkün nəticəni yazır və bunu "Maksimum sıxıldı" kimi göstərir.
 - Faylın yanında boş olmayan ilk nömrə seçilir: `hesabat_1.pdf`, `hesabat_2.pdf`, `hesabat_3.pdf`, ... Mövcud fayllar heç vaxt üzərinə yazılmır.
-- Çoxfayllı növbə: bir neçə fayl seçib sıxmaq, sürüşdürüb buraxmaq və ya Explorer-də çoxseçimlə sağ düymə menyusundan istifadə etmək olar. Bir neçə fayl eyni qovluqdan seçildikdə və çıxış qovluğu göstərilmədikdə proqram həmin qovluqda `Sıxılmış fayllar`, sonra `Sıxılmış fayllar_1`, `Sıxılmış fayllar_2`, ... adlı alt qovluq yaradır, nəticələri oraya yazır və iş bitdikdə qovluğu Explorer-də açır.
+- Çoxfayllı növbə: bir neçə fayl seçib sıxmaq, sürüşdürüb buraxmaq və ya Explorer-də çoxseçimlə sağ düymə menyusundan istifadə etmək olar. Bir neçə fayl eyni qovluqdan seçildikdə və çıxış qovluğu göstərilmədikdə proqram həmin qovluqda `Sıxılmış fayllar`, sonra `Sıxılmış fayllar_1`, `Sıxılmış fayllar_2`, ... adlı alt qovluq yaradır və nəticələri oraya yazır.
+- Sıxma bitdikdə (hətta bir fayl olsa belə) proqram Explorer-də nəticə qovluğunu açır. Tək fayl sıxıldıqda yeni `<ad>_1.<uzantı>` faylı avtomatik seçilir (vurğulanır) ki, istifadəçi nəticənin haraya yazıldığını dərhal görsün; status sətrində də nəticə və ya qovluq yolu göstərilir.
 - Sıxma zamanı ümumi və cari fayl üçün irəliləyiş çubuğu göstərilir.
 - **"Hamısını ləğv et"** düyməsi cari faylı dayandırır, növbədə qalan bütün tapşırıqları saxlayır və yarımçıq/müvəqqəti çıxış fayllarını silir.
 - Proqram kiçik pəncərə ilə açılır; logo pəncərə başlığında, tapşırıq çubuğunda və Explorer menyusunda görünür.
-- **Görünüş ayarları:** pəncərənin yuxarı sağ küncündəki **"Görünüş"** düyməsi ilə mövzu seçilir — **İşıqlı**, **Qaranlıq** və ya **Gecə yarısı** (dərin tünd göy-qara-mavi vurğulu mövzu) — həmçinin interfeys ölçüsü (`90%`, `100%`, `110%`, `125%`). Seçim dərhal tətbiq olunur və `%LOCALAPPDATA%\FileSqueezer\settings.json` faylında yadda saxlanılır.
+- **Görünüş ayarları:** pəncərənin yuxarı sağ küncündəki **"Görünüş"** düyməsi ilə mövzu seçilir — **İşıqlı**, **Qaranlıq** və ya **Gecə yarısı** (dərin tünd göy-qara-mavi vurğulu mövzu) — həmçinin interfeys ölçüsü (`90%`, `100%`, `110%`, `125%`). Seçim dərhal tətbiq olunur və `%LOCALAPPDATA%\FileSqueezer\settings.json` faylında yadda saxlanılır. Panel xaricində istənilən yerə klikləyəndə ayarlar özü bağlanır.
 - **Vizuallıq:** bütün düymələrin tintli çərçivəsi var; üzərinə gələndə və basılanda rəng və çərçivə yumşaq animasiya ilə dəyişir. Pəncərə açılışda yumşaq görünür, ayarlar paneli də açılıb-bağlanarkən animasiya olunur. Hər mövzu özünəməxsus vurğu (accent) rənginə malikdir.
 - Yeniləmələr açılış zamanı GitHub-dan avtomatik yoxlanılır; yeni versiya varsa, modal pəncərə açılmır — yalnız pəncərənin altındakı kiçik sətirdə istəyə bağlı **"Yenilə"** düyməsi göstərilir.
 
