@@ -2,7 +2,7 @@
 
 Office (`.xlsx`, `.docx`, `.pptx` və s.) və PDF fayllarını ölçü limitindən (susmaya görə **5 MB**) aşağı salan Windows masaüstü proqramı. Faylın içindəki şəkillər yenidən sıxılır; vərəqlər, slaydlar, mətn, düsturlar, səhifələr və şəkillər faylda qalır. Orijinal fayl heç vaxt dəyişdirilmir — yanında `<ad>_1.<uzantı>`, `<ad>_2.<uzantı>`, ... adı ilə yeni nüsxə yazılır.
 
-Müəllif: **Amin İsmayılov** (`M2026201206`, qrup `M656a2`).
+Müəllif: **Amin İsmayılov**.
 
 ## Xüsusiyyətlər
 
@@ -22,7 +22,8 @@ Müəllif: **Amin İsmayılov** (`M2026201206`, qrup `M656a2`).
 - Sıxma zamanı ümumi və cari fayl üçün irəliləyiş çubuğu göstərilir.
 - **"Hamısını ləğv et"** düyməsi cari faylı dayandırır, növbədə qalan bütün tapşırıqları saxlayır və yarımçıq/müvəqqəti çıxış fayllarını silir.
 - Proqram kiçik pəncərə ilə açılır; logo pəncərə başlığında, tapşırıq çubuğunda və Explorer menyusunda görünür.
-- **Görünüş ayarları:** pəncərənin yuxarı sağ küncündəki **"Görünüş"** düyməsi ilə mövzu seçilir — **İşıqlı**, **Qaranlıq** və ya **Gecə yarısı** (dərin tünd göy-qara mövzu) — həmçinin interfeys ölçüsü (`90%`, `100%`, `110%`, `125%`). Seçim dərhal tətbiq olunur və `%LOCALAPPDATA%\FileSqueezer\settings.json` faylında yadda saxlanılır.
+- **Görünüş ayarları:** pəncərənin yuxarı sağ küncündəki **"Görünüş"** düyməsi ilə mövzu seçilir — **İşıqlı**, **Qaranlıq** və ya **Gecə yarısı** (dərin tünd göy-qara-mavi vurğulu mövzu) — həmçinin interfeys ölçüsü (`90%`, `100%`, `110%`, `125%`). Seçim dərhal tətbiq olunur və `%LOCALAPPDATA%\FileSqueezer\settings.json` faylında yadda saxlanılır.
+- **Vizuallıq:** bütün düymələrin tintli çərçivəsi var; üzərinə gələndə və basılanda rəng və çərçivə yumşaq animasiya ilə dəyişir. Pəncərə açılışda yumşaq görünür, ayarlar paneli də açılıb-bağlanarkən animasiya olunur. Hər mövzu özünəməxsus vurğu (accent) rənginə malikdir.
 - Yeniləmələr açılış zamanı GitHub-dan avtomatik yoxlanılır; yeni versiya varsa, modal pəncərə açılmır — yalnız pəncərənin altındakı kiçik sətirdə istəyə bağlı **"Yenilə"** düyməsi göstərilir.
 
 ## Quraşdırma (Windows 11)
