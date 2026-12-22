@@ -3,7 +3,7 @@
   <assemblyIdentity
       type="win32"
       name="FileSqueezer"
-      version="0.3.4.0"
+      version="0.3.5.0"
       processorArchitecture="amd64"/>
   <description>FileSqueezer</description>
   <msix xmlns="urn:schemas-microsoft-com:msix.v1"

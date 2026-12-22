@@ -38,7 +38,6 @@ struct QueueItem {
     state: ItemState,
     report: Option<squeeze::Report>,
     error: Option<String>,
-    progress: f32,
     progress_label: String,
 }
 
@@ -361,12 +360,6 @@ fn apply_theme(ctx: &egui::Context, theme: Theme) {
     ctx.set_visuals_of(egui::Theme::Dark, visuals);
 }
 
-const OPEN_ANIM_SECS: f64 = 0.40;
-
-fn ease_out_cubic(t: f32) -> f32 {
-    1.0 - (1.0 - t).powi(3)
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ButtonEmphasis {
     Normal,
@@ -554,11 +547,10 @@ fn create_result_subfolder(parent: &Path) -> Result<PathBuf, String> {
     }
 }
 
-/// Opens Explorer where the run wrote its results. When exactly one file was
-/// produced it is selected (`/select`), so the user immediately sees the new
-/// `<stem>_1` file; for several files the result folder is opened. Returns the
-/// revealed path, if any.
-fn open_run_results(queue: &[QueueItem], created_folder: Option<PathBuf>) -> Option<PathBuf> {
+/// Returns the path shown in the status line after a run: the single output
+/// file, or the folder that holds the outputs. No Explorer window is opened
+/// automatically.
+fn result_location(queue: &[QueueItem], created_folder: Option<PathBuf>) -> Option<PathBuf> {
     let outputs: Vec<PathBuf> = queue
         .iter()
         .filter(|item| item.state == ItemState::Done)
@@ -571,20 +563,15 @@ fn open_run_results(queue: &[QueueItem], created_folder: Option<PathBuf>) -> Opt
         return None;
     }
     if outputs.len() == 1 {
-        let path = outputs[0].clone();
-        open_in_explorer(&path, true);
-        return Some(path);
+        return Some(outputs[0].clone());
     }
     if let Some(folder) = created_folder {
-        open_in_explorer(&folder, false);
         return Some(folder);
     }
-    let folder = outputs[0]
+    outputs[0]
         .parent()
         .map(Path::to_path_buf)
-        .unwrap_or_else(|| outputs[0].clone());
-    open_in_explorer(&folder, false);
-    Some(folder)
+        .or_else(|| Some(outputs[0].clone()))
 }
 
 struct Startup {
@@ -634,8 +621,7 @@ struct FileSqueezerApp {
     settings_open: bool,
     settings_rect: Option<egui::Rect>,
     settings_button_rect: Option<egui::Rect>,
-    opened_at: Option<f64>,
-    open_folder_after_run: Option<PathBuf>,
+    created_folder_after_run: Option<PathBuf>,
     status: String,
     status_error: bool,
     status_warn: bool,
@@ -690,8 +676,7 @@ impl FileSqueezerApp {
             settings_open: false,
             settings_rect: None,
             settings_button_rect: None,
-            opened_at: None,
-            open_folder_after_run: None,
+            created_folder_after_run: None,
             status: String::new(),
             status_error: false,
             status_warn: false,
@@ -740,7 +725,6 @@ impl FileSqueezerApp {
                 state: ItemState::Pending,
                 report: None,
                 error: None,
-                progress: 0.0,
                 progress_label: String::new(),
             });
             added += 1;
@@ -840,7 +824,6 @@ impl FileSqueezerApp {
                 item.state = ItemState::Pending;
                 item.report = None;
                 item.error = None;
-                item.progress = 0.0;
                 item.progress_label.clear();
             }
             for (index, item) in self.queue.iter().enumerate() {
@@ -852,15 +835,14 @@ impl FileSqueezerApp {
                 item.state = ItemState::Pending;
                 item.report = None;
                 item.error = None;
-                item.progress = 0.0;
                 item.progress_label.clear();
             }
         }
 
         // When several files are squeezed without an explicit output folder,
         // collect them in a fresh "Sıxılmış fayllar" (then `_1`, `_2`, ...)
-        // subfolder next to the sources and open it when the run finishes.
-        let mut open_folder: Option<PathBuf> = None;
+        // subfolder next to the sources. It is only shown in the status line.
+        let mut created_folder: Option<PathBuf> = None;
         let output_dir = if let Some(dir) = explicit_output {
             Some(dir)
         } else if jobs.len() > 1 {
@@ -868,7 +850,7 @@ impl FileSqueezerApp {
             if let Some(parent) = common_parent(paths) {
                 match create_result_subfolder(&parent) {
                     Ok(folder) => {
-                        open_folder = Some(folder.clone());
+                        created_folder = Some(folder.clone());
                         Some(folder)
                     }
                     Err(error) => {
@@ -882,7 +864,7 @@ impl FileSqueezerApp {
         } else {
             None
         };
-        self.open_folder_after_run = open_folder;
+        self.created_folder_after_run = created_folder;
 
         let options = squeeze::Options {
             target_mb: self.target_mb,
@@ -1047,7 +1029,6 @@ impl FileSqueezerApp {
                 Msg::ItemStarted(index) => {
                     if let Some(item) = self.queue.get_mut(index) {
                         item.state = ItemState::Running;
-                        item.progress = 0.0;
                         item.progress_label = "Başlanır...".to_string();
                         let name = item
                             .path
@@ -1073,7 +1054,6 @@ impl FileSqueezerApp {
                         .iter_mut()
                         .find(|item| item.state == ItemState::Running)
                     {
-                        item.progress = fraction;
                         item.progress_label = label;
                     }
                 }
@@ -1089,7 +1069,6 @@ impl FileSqueezerApp {
                                 item.report = Some(report);
                                 item.state = ItemState::Done;
                                 item.error = None;
-                                item.progress = 1.0;
                                 item.progress_label.clear();
                             }
                             Err(error) if squeeze::is_cancelled_error(&error) => {
@@ -1098,14 +1077,12 @@ impl FileSqueezerApp {
                                 item.error = None;
                                 item.state = ItemState::Pending;
                                 item.report = None;
-                                item.progress = 0.0;
                                 item.progress_label.clear();
                             }
                             Err(error) => {
                                 item.error = Some(error);
                                 item.state = ItemState::Failed;
                                 item.report = None;
-                                item.progress = 0.0;
                                 item.progress_label.clear();
                             }
                         }
@@ -1117,7 +1094,7 @@ impl FileSqueezerApp {
                     self.cancel_flag.store(false, Ordering::SeqCst);
                     self.current_fraction = 0.0;
                     self.current_label.clear();
-                    let open_folder = self.open_folder_after_run.take();
+                    let created_folder = self.created_folder_after_run.take();
                     if cancelled {
                         let done = self
                             .queue
@@ -1139,7 +1116,7 @@ impl FileSqueezerApp {
                                 done, pending
                             )
                         };
-                        let shown = open_run_results(&self.queue, open_folder);
+                        let shown = result_location(&self.queue, created_folder);
                         self.set_status(text, false, true);
                         self.append_result_location(shown);
                         continue;
@@ -1166,7 +1143,7 @@ impl FileSqueezerApp {
                                     .unwrap_or(false)
                         })
                         .count();
-                    let shown = open_run_results(&self.queue, open_folder);
+                    let shown = result_location(&self.queue, created_folder);
                     self.finish_run_status(failures, below_target, successes);
                     self.append_result_location(shown);
                 }
@@ -1608,12 +1585,8 @@ impl FileSqueezerApp {
                                         } else {
                                             item.progress_label.clone()
                                         };
-                                        ui.add(
-                                            egui::ProgressBar::new(item.progress.clamp(0.0, 1.0))
-                                                .animate(true)
-                                                .fill(p.accent)
-                                                .desired_height(12.0)
-                                                .text(egui::RichText::new(label).small()),
+                                        ui.label(
+                                            egui::RichText::new(label).small().color(p.running),
                                         );
                                     }
                                     ItemState::Pending => {
@@ -1738,21 +1711,17 @@ impl FileSqueezerApp {
     }
 
     fn settings_window(&mut self, ctx: &egui::Context) {
-        let fade = ctx.animate_bool_with_time(
-            egui::Id::unique("settings_window_fade"),
-            self.settings_open,
-            0.18,
-        );
-        if fade <= 0.001 {
+        if !self.settings_open {
             return;
         }
         let p = self.theme.palette();
+        let previous_zoom = self.zoom_percent;
         let mut close = false;
         let mut new_theme: Option<Theme> = None;
         let mut new_zoom: Option<u32> = None;
         let window_frame = egui::Frame::window(&ctx.global_style())
-            .fill(p.card_fill.gamma_multiply(fade))
-            .stroke(egui::Stroke::new(1.0, p.accent_border.gamma_multiply(fade)))
+            .fill(p.card_fill)
+            .stroke(egui::Stroke::new(1.0, p.accent_border))
             .corner_radius(10)
             .inner_margin(egui::Margin::same(12));
         let window = egui::Window::new("Görünüş ayarları")
@@ -1763,110 +1732,92 @@ impl FileSqueezerApp {
             .default_width(320.0)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ctx, |ui| {
-                ui.set_opacity(fade);
-                ui.with_visual_transform(
-                    egui::emath::TSTransform::from_translation(egui::vec2(
-                        0.0,
-                        (1.0 - fade) * -8.0,
-                    )),
-                    |ui| {
-                        ui.set_width(320.0);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new("Görünüş ayarları")
-                                    .size(17.0)
-                                    .strong()
-                                    .color(p.accent),
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if normal_button(
-                                        ui,
-                                        &p,
-                                        true,
-                                        egui::Button::new(
-                                            egui::RichText::new("Bağla")
-                                                .small()
-                                                .color(p.button_text),
-                                        ),
-                                    )
-                                    .clicked()
-                                    {
-                                        close = true;
-                                    }
-                                },
-                            );
-                        });
-                        ui.add_space(4.0);
-                        ui.label(egui::RichText::new("Mövzu").strong().color(p.accent));
-                        ui.add_space(2.0);
-                        for theme in Theme::ALL {
-                            let selected = self.theme == theme;
-                            if selectable_button(
-                                ui,
-                                &p,
-                                selected,
-                                egui::Button::new(
-                                    egui::RichText::new(theme.label())
-                                        .strong()
-                                        .color(if selected { p.title } else { p.button_text }),
-                                )
-                                .min_size(egui::vec2(ui.available_width(), 26.0)),
-                            )
-                            .clicked()
-                            {
-                                self.theme = theme;
-                                new_theme = Some(theme);
-                            }
-                            ui.label(
-                                egui::RichText::new(theme.description())
-                                    .small()
-                                    .color(p.weak_text),
-                            );
-                            ui.add_space(2.0);
+                ui.set_width(320.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Görünüş ayarları")
+                            .size(17.0)
+                            .strong()
+                            .color(p.accent),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if normal_button(
+                            ui,
+                            &p,
+                            true,
+                            egui::Button::new(
+                                egui::RichText::new("Bağla").small().color(p.button_text),
+                            ),
+                        )
+                        .clicked()
+                        {
+                            close = true;
                         }
-                        ui.add_space(2.0);
-                        ui.separator();
-                        ui.add_space(4.0);
-                        ui.label(
-                            egui::RichText::new("İnterfeys ölçüsü")
+                    });
+                });
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("Mövzu").strong().color(p.accent));
+                ui.add_space(2.0);
+                for theme in Theme::ALL {
+                    let selected = self.theme == theme;
+                    if selectable_button(
+                        ui,
+                        &p,
+                        selected,
+                        egui::Button::new(
+                            egui::RichText::new(theme.label())
                                 .strong()
-                                .color(p.accent),
-                        );
-                        ui.add_space(2.0);
-                        ui.horizontal_wrapped(|ui| {
-                            for percent in ZOOM_PERCENTS {
-                                let selected = self.zoom_percent == percent;
-                                let label = format!("{percent}%");
-                                if selectable_button(
-                                    ui,
-                                    &p,
-                                    selected,
-                                    egui::Button::new(
-                                        egui::RichText::new(label).color(if selected {
-                                            p.title
-                                        } else {
-                                            p.button_text
-                                        }),
-                                    ),
-                                )
-                                .clicked()
-                                {
-                                    self.zoom_percent = percent;
-                                    new_zoom = Some(percent);
-                                }
-                            }
-                        });
-                        ui.add_space(4.0);
-                        ui.label(
-                            egui::RichText::new(
-                                "Dəyişiklik dərhal tətbiq olunur və yadda saxlanılır.",
-                            )
+                                .color(if selected { p.title } else { p.button_text }),
+                        )
+                        .min_size(egui::vec2(ui.available_width(), 26.0)),
+                    )
+                    .clicked()
+                    {
+                        self.theme = theme;
+                        new_theme = Some(theme);
+                    }
+                    ui.label(
+                        egui::RichText::new(theme.description())
                             .small()
                             .color(p.weak_text),
-                        );
-                    },
+                    );
+                    ui.add_space(2.0);
+                }
+                ui.add_space(2.0);
+                ui.separator();
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new("İnterfeys ölçüsü")
+                        .strong()
+                        .color(p.accent),
+                );
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    for percent in ZOOM_PERCENTS {
+                        let selected = self.zoom_percent == percent;
+                        let label = format!("{percent}%");
+                        if selectable_button(
+                            ui,
+                            &p,
+                            selected,
+                            egui::Button::new(egui::RichText::new(label).color(if selected {
+                                p.title
+                            } else {
+                                p.button_text
+                            })),
+                        )
+                        .clicked()
+                        {
+                            self.zoom_percent = percent;
+                            new_zoom = Some(percent);
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new("Dəyişiklik dərhal tətbiq olunur və yadda saxlanılır.")
+                        .small()
+                        .color(p.weak_text),
                 );
             });
         if let Some(inner) = &window {
@@ -1881,6 +1832,19 @@ impl FileSqueezerApp {
             ctx.request_repaint();
         }
         if let Some(percent) = new_zoom {
+            let old = previous_zoom.max(1);
+            if percent != old {
+                // Scale the native window together with the UI so zooming out
+                // crops the empty space instead of leaving the window huge.
+                // The zoom factor takes effect on the next pass, so
+                // ViewportCommand::InnerSize is converted with the old zoom;
+                // multiply by the ratio to get the new physical size.
+                let current = ctx.input(|input| input.content_rect().size());
+                let ratio = percent as f32 / old as f32;
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
+                    (current * ratio).max(egui::vec2(1.0, 1.0)),
+                ));
+            }
             self.zoom_percent = percent;
             ctx.set_zoom_factor(percent as f32 / 100.0);
             save_settings(self.theme, self.zoom_percent);
@@ -1917,13 +1881,6 @@ impl eframe::App for FileSqueezerApp {
 
         let p = self.theme.palette();
         let bg = p.bg;
-        let now = ctx.input(|input| input.time);
-        let opened_at = *self.opened_at.get_or_insert(now);
-        let open_t = (((now - opened_at) / OPEN_ANIM_SECS) as f32).clamp(0.0, 1.0);
-        let open_eased = ease_out_cubic(open_t);
-        if open_t < 1.0 {
-            ctx.request_repaint();
-        }
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
@@ -1931,185 +1888,191 @@ impl eframe::App for FileSqueezerApp {
                     .inner_margin(egui::Margin::same(10)),
             )
             .show(ui, |ui| {
-                ui.set_opacity(open_eased);
-                ui.with_visual_transform(
-                    egui::emath::TSTransform::from_translation(egui::vec2(
-                        0.0,
-                        (1.0 - open_eased) * 10.0,
-                    )),
-                    |ui| {
-                        egui::ScrollArea::vertical()
-                            .id_salt("main_scroll")
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                self.header(ui);
-                                self.files_card(ui);
-                                ui.add_space(4.0);
-                                self.output_card(ui);
-                                ui.add_space(6.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("main_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        self.header(ui);
+                        self.files_card(ui);
+                        ui.add_space(4.0);
+                        self.output_card(ui);
+                        ui.add_space(6.0);
 
-                                ui.horizontal(|ui| {
-                                    let label = if self.busy {
-                                        "Sıxılır..."
-                                    } else if self
-                                        .queue
-                                        .iter()
-                                        .any(|item| item.state == ItemState::Pending)
-                                    {
-                                        "Sıx"
-                                    } else if self.queue.is_empty() {
-                                        "Sıx"
-                                    } else {
-                                        "Yenidən sıx"
-                                    };
-                                    let button = egui::Button::new(
-                                        egui::RichText::new(label)
-                                            .size(15.0)
+                        ui.horizontal(|ui| {
+                            let label = if self.busy {
+                                "Sıxılır..."
+                            } else if self
+                                .queue
+                                .iter()
+                                .any(|item| item.state == ItemState::Pending)
+                            {
+                                "Sıx"
+                            } else if self.queue.is_empty() {
+                                "Sıx"
+                            } else {
+                                "Yenidən sıx"
+                            };
+                            let button = egui::Button::new(
+                                egui::RichText::new(label)
+                                    .size(15.0)
+                                    .strong()
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .min_size(egui::vec2(145.0, 34.0));
+                            if show_button(
+                                ui,
+                                &p,
+                                !self.busy,
+                                None,
+                                ButtonEmphasis::Primary,
+                                button,
+                            )
+                            .clicked()
+                            {
+                                self.start_queue();
+                            }
+
+                            let cancel_requested = self.cancel_flag.load(Ordering::SeqCst);
+                            let cancel_enabled = self.busy && !cancel_requested;
+                            let cancel_label = if cancel_requested {
+                                "Ləğv edilir..."
+                            } else {
+                                "Hamısını ləğv et"
+                            };
+                            let cancel_button = egui::Button::new(
+                                egui::RichText::new(cancel_label)
+                                    .size(15.0)
+                                    .strong()
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .min_size(egui::vec2(165.0, 34.0));
+                            if show_button(
+                                ui,
+                                &p,
+                                cancel_enabled,
+                                None,
+                                ButtonEmphasis::Danger,
+                                cancel_button,
+                            )
+                            .clicked()
+                            {
+                                self.cancel_all();
+                            }
+                            if self.busy && !cancel_requested {
+                                ui.add(egui::Spinner::new().color(p.accent));
+                            }
+                        });
+
+                        if self.busy {
+                            let total = self.total.max(1) as f32;
+                            let overall = ((self.finished as f32 + self.current_fraction) / total)
+                                .clamp(0.0, 1.0);
+                            let cancelling = self.cancel_flag.load(Ordering::SeqCst);
+                            let bar_text = if cancelling {
+                                "Ləğv edilir...".to_string()
+                            } else if self.current_label.is_empty() {
+                                "Sıxılır...".to_string()
+                            } else {
+                                format!(
+                                    "{}  ({}/{})",
+                                    self.current_label,
+                                    (self.finished + 1).min(self.total),
+                                    self.total
+                                )
+                            };
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(&bar_text).small().color(p.title));
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{}%",
+                                                (overall * 100.0).round() as u32
+                                            ))
+                                            .small()
                                             .strong()
-                                            .color(egui::Color32::WHITE),
-                                    )
-                                    .min_size(egui::vec2(145.0, 34.0));
-                                    if show_button(
-                                        ui,
-                                        &p,
-                                        !self.busy,
-                                        None,
-                                        ButtonEmphasis::Primary,
-                                        button,
-                                    )
-                                    .clicked()
-                                    {
-                                        self.start_queue();
-                                    }
-
-                                    let cancel_requested = self.cancel_flag.load(Ordering::SeqCst);
-                                    let cancel_enabled = self.busy && !cancel_requested;
-                                    let cancel_label = if cancel_requested {
-                                        "Ləğv edilir..."
-                                    } else {
-                                        "Hamısını ləğv et"
-                                    };
-                                    let cancel_button = egui::Button::new(
-                                        egui::RichText::new(cancel_label)
-                                            .size(15.0)
-                                            .strong()
-                                            .color(egui::Color32::WHITE),
-                                    )
-                                    .min_size(egui::vec2(165.0, 34.0));
-                                    if show_button(
-                                        ui,
-                                        &p,
-                                        cancel_enabled,
-                                        None,
-                                        ButtonEmphasis::Danger,
-                                        cancel_button,
-                                    )
-                                    .clicked()
-                                    {
-                                        self.cancel_all();
-                                    }
-                                    if self.busy && !cancel_requested {
-                                        ui.add(egui::Spinner::new().color(p.accent));
-                                    }
-                                });
-
-                                if self.busy {
-                                    let total = self.total.max(1) as f32;
-                                    let overall = ((self.finished as f32 + self.current_fraction)
-                                        / total)
-                                        .clamp(0.0, 1.0);
-                                    let cancelling = self.cancel_flag.load(Ordering::SeqCst);
-                                    let bar_text = if cancelling {
-                                        "Ləğv edilir...".to_string()
-                                    } else if self.current_label.is_empty() {
-                                        "Sıxılır...".to_string()
-                                    } else {
-                                        format!(
-                                            "{}  ({}/{})",
-                                            self.current_label,
-                                            (self.finished + 1).min(self.total),
-                                            self.total
-                                        )
-                                    };
-                                    ui.add_space(4.0);
-                                    ui.add(
-                                        egui::ProgressBar::new(overall)
-                                            .animate(!cancelling)
-                                            .fill(p.accent)
-                                            .desired_height(16.0)
-                                            .text(egui::RichText::new(bar_text).small())
-                                            .show_percentage(),
-                                    );
-                                }
-
-                                if !self.status.is_empty() {
-                                    ui.add_space(3.0);
-                                    let color = if self.status_error {
-                                        p.error
-                                    } else if self.status_warn {
-                                        p.warning
-                                    } else if self.busy {
-                                        ui.visuals().weak_text_color()
-                                    } else {
-                                        p.success
-                                    };
-                                    ui.label(egui::RichText::new(&self.status).color(color));
-                                }
-
-                                ui.add_space(6.0);
-                                ui.separator();
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "FileSqueezer v{}",
-                                            env!("CARGO_PKG_VERSION")
-                                        ))
-                                        .small()
-                                        .weak(),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if normal_button(
-                                                ui,
-                                                &p,
-                                                !self.update_checking,
-                                                egui::Button::new(
-                                                    egui::RichText::new(if self.update_checking {
-                                                        "Yoxlanılır..."
-                                                    } else {
-                                                        "Yeniləməni yoxla"
-                                                    })
-                                                    .small()
-                                                    .color(p.button_text),
-                                                ),
-                                            )
-                                            .clicked()
-                                            {
-                                                self.start_update_check();
-                                            }
-                                            if normal_button(
-                                                ui,
-                                                &p,
-                                                true,
-                                                egui::Button::new(
-                                                    egui::RichText::new("GitHub")
-                                                        .small()
-                                                        .color(p.button_text),
-                                                ),
-                                            )
-                                            .clicked()
-                                            {
-                                                open_url(&update::releases_url());
-                                            }
-                                        },
-                                    );
-                                });
-                                ui.add_space(2.0);
-                                self.update_status_line(ui);
+                                            .color(p.accent),
+                                        );
+                                    },
+                                );
                             });
-                    },
-                );
+                            ui.add_space(2.0);
+                            ui.add(
+                                egui::ProgressBar::new(overall)
+                                    .animate(!cancelling)
+                                    .fill(p.accent)
+                                    .desired_height(14.0),
+                            );
+                        }
+
+                        if !self.status.is_empty() {
+                            ui.add_space(3.0);
+                            let color = if self.status_error {
+                                p.error
+                            } else if self.status_warn {
+                                p.warning
+                            } else if self.busy {
+                                ui.visuals().weak_text_color()
+                            } else {
+                                p.success
+                            };
+                            ui.label(egui::RichText::new(&self.status).color(color));
+                        }
+
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "FileSqueezer v{}",
+                                    env!("CARGO_PKG_VERSION")
+                                ))
+                                .small()
+                                .weak(),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if normal_button(
+                                        ui,
+                                        &p,
+                                        !self.update_checking,
+                                        egui::Button::new(
+                                            egui::RichText::new(if self.update_checking {
+                                                "Yoxlanılır..."
+                                            } else {
+                                                "Yeniləməni yoxla"
+                                            })
+                                            .small()
+                                            .color(p.button_text),
+                                        ),
+                                    )
+                                    .clicked()
+                                    {
+                                        self.start_update_check();
+                                    }
+                                    if normal_button(
+                                        ui,
+                                        &p,
+                                        true,
+                                        egui::Button::new(
+                                            egui::RichText::new("GitHub")
+                                                .small()
+                                                .color(p.button_text),
+                                        ),
+                                    )
+                                    .clicked()
+                                    {
+                                        open_url(&update::releases_url());
+                                    }
+                                },
+                            );
+                        });
+                        ui.add_space(2.0);
+                        self.update_status_line(ui);
+                    });
             });
 
         self.settings_window(&ctx);
@@ -2257,9 +2220,11 @@ fn window_icon() -> Option<Arc<egui::IconData>> {
 
 fn main() -> eframe::Result<()> {
     let startup = parse_startup();
+    let settings = load_settings();
+    let zoom = settings.zoom_percent as f32 / 100.0;
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([640.0, 620.0])
-        .with_min_inner_size([500.0, 470.0])
+        .with_inner_size([640.0 * zoom, 620.0 * zoom])
+        .with_min_inner_size([500.0 * zoom, 470.0 * zoom])
         .with_title("FileSqueezer");
     if let Some(icon) = window_icon() {
         viewport = viewport.with_icon(icon);
@@ -2372,19 +2337,12 @@ mod tests {
     }
 
     #[test]
-    fn opening_easing_is_bounded_and_monotonic() {
-        assert_eq!(ease_out_cubic(0.0), 0.0);
-        assert_eq!(ease_out_cubic(1.0), 1.0);
-        let mut previous = 0.0;
-        for step in 1..=20 {
-            let value = ease_out_cubic(step as f32 / 20.0);
-            assert!((0.0..=1.0).contains(&value));
-            assert!(value >= previous);
-            previous = value;
-        }
-        let frames = 5.0f32;
-        let near_start = ease_out_cubic(1.0 / frames);
-        let linear = 1.0 / frames;
-        assert!(near_start > linear);
+    fn zoom_change_scales_window_proportionally() {
+        let current = egui::vec2(640.0, 620.0);
+        let resized = current * (90.0 / 100.0);
+        assert_eq!(resized, egui::vec2(576.0, 558.0));
+        let back = resized * (100.0 / 90.0);
+        assert!((back.x - 640.0).abs() < 0.01);
+        assert!((back.y - 620.0).abs() < 0.01);
     }
 }

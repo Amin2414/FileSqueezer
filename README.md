@@ -20,12 +20,12 @@ Müəllif: **Amin İsmayılov**.
 - Hədəf ölçüyə çatmaq mümkün olmadıqda belə proqram ən kiçik mümkün nəticəni yazır və bunu "Maksimum sıxıldı" kimi göstərir.
 - Faylın yanında boş olmayan ilk nömrə seçilir: `hesabat_1.pdf`, `hesabat_2.pdf`, `hesabat_3.pdf`, ... Mövcud fayllar heç vaxt üzərinə yazılmır.
 - Çoxfayllı növbə: bir neçə fayl seçib sıxmaq, sürüşdürüb buraxmaq və ya Explorer-də çoxseçimlə sağ düymə menyusundan istifadə etmək olar. Bir neçə fayl eyni qovluqdan seçildikdə və çıxış qovluğu göstərilmədikdə proqram həmin qovluqda `Sıxılmış fayllar`, sonra `Sıxılmış fayllar_1`, `Sıxılmış fayllar_2`, ... adlı alt qovluq yaradır və nəticələri oraya yazır.
-- Sıxma bitdikdə (hətta bir fayl olsa belə) proqram Explorer-də nəticə qovluğunu açır. Tək fayl sıxıldıqda yeni `<ad>_1.<uzantı>` faylı avtomatik seçilir (vurğulanır) ki, istifadəçi nəticənin haraya yazıldığını dərhal görsün; status sətrində də nəticə və ya qovluq yolu göstərilir.
-- Sıxma zamanı ümumi və cari fayl üçün irəliləyiş çubuğu göstərilir.
+- Sıxma bitdikdə Explorer avtomatik açılmır; nəticə və ya qovluq yolu status sətrində göstərilir. Lazım olduqda hər faylın yanındakı **"Faylı göstər"** düyməsi ilə nəticəni Explorer-də görmək olar.
+- Sıxma zamanı tək ümumi irəliləyiş çubuğu göstərilir; faiz göstəricisi və cari fayl adı çubuğun üstündə ayrıca yazılır.
 - **"Hamısını ləğv et"** düyməsi cari faylı dayandırır, növbədə qalan bütün tapşırıqları saxlayır və yarımçıq/müvəqqəti çıxış fayllarını silir.
 - Proqram kiçik pəncərə ilə açılır; logo pəncərə başlığında, tapşırıq çubuğunda və Explorer menyusunda görünür.
-- **Görünüş ayarları:** pəncərənin yuxarı sağ küncündəki **"Görünüş"** düyməsi ilə mövzu seçilir — **İşıqlı**, **Qaranlıq** və ya **Gecə yarısı** (dərin tünd göy-qara-mavi vurğulu mövzu) — həmçinin interfeys ölçüsü (`90%`, `100%`, `110%`, `125%`). Seçim dərhal tətbiq olunur və `%LOCALAPPDATA%\FileSqueezer\settings.json` faylında yadda saxlanılır. Panel xaricində istənilən yerə klikləyəndə ayarlar özü bağlanır.
-- **Vizuallıq:** bütün düymələrin tintli çərçivəsi var; üzərinə gələndə və basılanda rəng və çərçivə yumşaq animasiya ilə dəyişir. Pəncərə açılışda yumşaq görünür, ayarlar paneli də açılıb-bağlanarkən animasiya olunur. Hər mövzu özünəməxsus vurğu (accent) rənginə malikdir.
+- **Görünüş ayarları:** pəncərənin yuxarı sağ küncündəki **"Görünüş"** düyməsi ilə mövzu seçilir — **İşıqlı**, **Qaranlıq** və ya **Gecə yarısı** (dərin tünd göy-qara-mavi vurğulu mövzu) — həmçinin interfeys ölçüsü (`90%`, `100%`, `110%`, `125%`). Seçim dərhal tətbiq olunur və `%LOCALAPPDATA%\FileSqueezer\settings.json` faylında yadda saxlanılır. Panel xaricində istənilən yerə klikləyəndə ayarlar özü bağlanır. İnterfeys ölçüsü dəyişdikdə tətbiq pəncərəsi də həmin nisbətdə kiçilir/böyüyür (məsələn, 100%-dən 90%-ə keçəndə boş sahə yığcamlaşdırılır).
+- **Vizuallıq:** bütün düymələrin tintli çərçivəsi var; üzərinə gələndə və basılanda rəng və çərçivə yumşaq animasiya ilə dəyişir. Pəncərə və ayarlar paneli ləngiməsiz, dərhal görünür. Hər mövzu özünəməxsus vurğu (accent) rənginə malikdir.
 - Yeniləmələr açılış zamanı GitHub-dan avtomatik yoxlanılır; yeni versiya varsa, modal pəncərə açılmır — yalnız pəncərənin altındakı kiçik sətirdə istəyə bağlı **"Yenilə"** düyməsi göstərilir.
 
 ## Quraşdırma (Windows 11)
@@ -37,7 +37,7 @@ Müəllif: **Amin İsmayılov**.
 
 ## İstifadə
 
-- **Explorer sağ düymə menyusu:** dəstəklənən fayl (və ya bir neçə fayl) seçin → sağ düymə → **"FileSqueezer ilə sıx"**. Proqram açılır, növbə avtomatik başlayır və nəticələri mənbə faylın yanına yazır. Bir neçə fayl seçilibsə, onlar eyni qovluqdadırsa, nəticələr avtomatik yaradılan `Sıxılmış fayllar` (və ya `Sıxılmış fayllar_1`, `_2`, ...) alt qovluğuna yazılır və qovluq iş bitdikdə açılır.
+- **Explorer sağ düymə menyusu:** dəstəklənən fayl (və ya bir neçə fayl) seçin → sağ düymə → **"FileSqueezer ilə sıx"**. Proqram açılır, növbə avtomatik başlayır və nəticələri mənbə faylın yanına yazır. Bir neçə fayl seçilibsə, onlar eyni qovluqdadırsa, nəticələr avtomatik yaradılan `Sıxılmış fayllar` (və ya `Sıxılmış fayllar_1`, `_2`, ...) alt qovluğuna yazılır; nəticə yolu status sətrində göstərilir, Explorer avtomatik açılmır.
 - **GUI:** `FileSqueezer.exe` faylını açın, faylları sürüşdürüb buraxın və ya "Fayl əlavə et..." düyməsini basın, istəsəniz çıxış qovluğunu və hədəf MB dəyərini dəyişin, sonra **"Sıx"** düyməsini basın. Görünüşü dəyişmək üçün yuxarı sağdakı **"Görünüş"** düyməsindən istifadə edin.
 - **Əmr sətri:** `FileSqueezer.exe --squeeze "C:\yol\fayl.pdf" [daha çox fayl...]` — proqram açılır və göstərilən faylları növbəyə əlavə edib avtomatik sıxır.
 

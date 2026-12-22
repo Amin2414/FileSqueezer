@@ -1,6 +1,6 @@
 [package]
 name = "filesqueezer-explorer"
-version = "0.3.4"
+version = "0.3.5"
 edition = "2021"
 description = "FileSqueezer Explorer context menu command (IExplorerCommand)"
 license = "MIT"
