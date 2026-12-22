@@ -19,6 +19,10 @@ Müəllif: **Amin İsmayılov** (`M2026201206`, qrup `M656a2`).
 - Hədəf ölçüyə çatmaq mümkün olmadıqda belə proqram ən kiçik mümkün nəticəni yazır və bunu "Maksimum sıxıldı" kimi göstərir.
 - Faylın yanında boş olmayan ilk nömrə seçilir: `hesabat_1.pdf`, `hesabat_2.pdf`, `hesabat_3.pdf`, ... Mövcud fayllar heç vaxt üzərinə yazılmır.
 - Çoxfayllı növbə: bir neçə fayl seçib sıxmaq, sürüşdürüb buraxmaq və ya Explorer-də çoxseçimlə sağ düymə menyusundan istifadə etmək olar.
+- Sıxma zamanı ümumi və cari fayl üçün irəliləyiş çubuğu göstərilir.
+- **"Hamısını ləğv et"** düyməsi cari faylı dayandırır, növbədə qalan bütün tapşırıqları saxlayır və yarımçıq/müvəqqəti çıxış fayllarını silir.
+- Proqram kiçik pəncərə ilə açılır; logo pəncərə başlığında, tapşırıq çubuğunda və Explorer menyusunda görünür.
+- Yeniləmələr açılış zamanı GitHub-dan avtomatik yoxlanılır; yeni versiya varsa, modal pəncərə açılmır — yalnız pəncərənin altındakı kiçik sətirdə istəyə bağlı **"Yenilə"** düyməsi göstərilir.
 
 ## Quraşdırma (Windows 11)
 
@@ -41,7 +45,7 @@ C:\sened\hesabat.pdf   →  C:\sened\hesabat_2.pdf
 ```
 
 - **Portativ istifadə:** `FileSqueezer.exe` təkbaşına da işləyir (`.msix` və Explorer inteqrasiyası olmadan, yalnız GUI/CLI).
-- **Yeniləmə:** Proqram GitHub-dakı ən son release-i yoxlayır və `FileSqueezer.exe` faylını avtomatik yeniləyə bilir.
+- **Yeniləmə:** Proqram açılışda GitHub-dakı ən son release-i avtomatik yoxlayır. Yeni versiya varsa, pəncərənin altında kiçik bir sətirdə "Yenilə" düyməsi görünür (heç bir popup açılmır); istəsəniz `FileSqueezer.exe` faylını avtomatik yeniləyə bilərsiniz.
 - **Silinmə:** Windows "Tətbiqlər" bölməsindən və ya quraşdırma qovluğundakı `FileSqueezerSetup.exe --uninstall` əmri ilə (səssiz rejim: `/S`) bütün fayllar, MSIX paketi, sertifikat və qeydiyyat yazıları silinir.
 
 ## Qurulma (developer)

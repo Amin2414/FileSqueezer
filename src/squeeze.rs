@@ -23,6 +23,22 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 pub const DEFAULT_TARGET_MB: f64 = 5.0;
 
+/// Error string returned when the caller's cancellation callback asks the
+/// squeeze to stop.  Callers can test it with [`is_cancelled_error`].
+pub const CANCELLED_ERROR: &str = "Sıxma ləğv edildi.";
+
+pub fn is_cancelled_error(error: &str) -> bool {
+    error == CANCELLED_ERROR
+}
+
+fn ensure_not_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    if cancelled() {
+        Err(CANCELLED_ERROR.to_string())
+    } else {
+        Ok(())
+    }
+}
+
 /// File types whose embedded pictures can be recompressed safely.
 pub const SUPPORTED_EXTENSIONS: &[&str] = &[
     "xlsx", "xlsm", "xltx", "xltm", "docx", "docm", "dotx", "dotm", "pptx", "pptm", "potx", "ppsx",
@@ -217,10 +233,25 @@ impl Drop for OutputReservation {
     }
 }
 
+#[allow(dead_code)]
 pub fn squeeze_file(
     input: &Path,
     output_dir: Option<&Path>,
     options: &Options,
+) -> Result<Report, String> {
+    squeeze_file_with_progress(input, output_dir, options, &|_, _| {}, &|| false)
+}
+
+/// Squeezes `input` like [`squeeze_file`], reporting overall progress
+/// (`0.0..=1.0` plus a human readable stage label) through `progress` and
+/// polling `cancelled` so the work can be stopped promptly.  When cancelled,
+/// no output file is left behind and `Err(CANCELLED_ERROR)` is returned.
+pub fn squeeze_file_with_progress(
+    input: &Path,
+    output_dir: Option<&Path>,
+    options: &Options,
+    progress: &dyn Fn(f32, &str),
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<Report, String> {
     if !input.is_file() {
         return Err(format!("File not found: {}", input.display()));
@@ -279,18 +310,43 @@ pub fn squeeze_file(
     ));
 
     let inner = || -> Result<Report, String> {
+        progress(0.0, "Hazırlanır...");
+        ensure_not_cancelled(cancelled)?;
         let mut pdf_job = if ext == "pdf" {
-            Some(PdfJob::load(input)?)
+            progress(0.01, "PDF oxunur...");
+            Some(PdfJob::load(
+                input,
+                &|sub: f32, label: &str| {
+                    progress(0.01 + 0.11 * sub.clamp(0.0, 1.0), label);
+                },
+                cancelled,
+            )?)
         } else {
             None
         };
+        ensure_not_cancelled(cancelled)?;
         let pdf_full_dimension = pdf_job.as_ref().and_then(PdfJob::max_dimension);
+        progress(0.12, "Şəkillər sıxılır...");
 
+        // Each `evaluate` call tries one (dimension, quality) pair.  Spread
+        // the progress over a generous attempt budget so the bar advances on
+        // every pass, including the dimension ladder for oversized files.
+        const ATTEMPT_BUDGET: f32 = 16.0;
+        let mut attempts = 0usize;
         let mut evaluate = |quality: u8, max_dim: Option<u32>| -> Result<Report, String> {
+            ensure_not_cancelled(cancelled)?;
+            let attempt_index = attempts;
+            attempts = attempts.saturating_add(1);
+            let base = 0.12 + 0.73 * (attempt_index as f32 / ATTEMPT_BUDGET).min(1.0);
+            let span = 0.73 / ATTEMPT_BUDGET;
+            let sub_progress = |sub: f32, label: &str| {
+                let fraction = base + span * sub.clamp(0.0, 1.0);
+                progress(fraction.min(0.85), label);
+            };
             let _ = fs::remove_file(&temp);
             let result = match &mut pdf_job {
-                Some(job) => job.render(&temp, quality, max_dim),
-                None => squeeze_zip(input, &temp, quality, max_dim),
+                Some(job) => job.render(&temp, quality, max_dim, &sub_progress, cancelled),
+                None => squeeze_zip(input, &temp, quality, max_dim, &sub_progress, cancelled),
             };
             let (images_seen, images_changed) = match result {
                 Ok(value) => value,
@@ -299,6 +355,10 @@ pub fn squeeze_file(
                     return Err(error);
                 }
             };
+            if let Err(error) = ensure_not_cancelled(cancelled) {
+                let _ = fs::remove_file(&temp);
+                return Err(error);
+            }
             let output_bytes = fs::metadata(&temp)
                 .map_err(|e| format!("Cannot read the result: {e}"))?
                 .len();
@@ -320,6 +380,7 @@ pub fn squeeze_file(
         let mut full_tried = false;
 
         'dimensions: for &dim in dimensions {
+            ensure_not_cancelled(cancelled)?;
             if let Some(full) = pdf_full_dimension {
                 // A dimension at or above the largest original picture is the
                 // same as "no resizing"; do not evaluate it twice.
@@ -359,6 +420,7 @@ pub fn squeeze_file(
             let mut left = 0usize;
             let mut right = qualities.len() - 1;
             while left < right {
+                ensure_not_cancelled(cancelled)?;
                 let mid = (left + right) / 2;
                 let candidate = evaluate(qualities[mid], dim)?;
                 if candidate.output_bytes <= target_bytes {
@@ -374,11 +436,14 @@ pub fn squeeze_file(
             break 'dimensions;
         }
 
+        ensure_not_cancelled(cancelled)?;
         let report = match reachable.or(smallest) {
             Some(report) => report,
             None => return Err("No picture could be recompressed.".to_string()),
         };
+        progress(0.92, "Nəticə yazılır...");
         replace_file(&best_temp, &output)?;
+        progress(1.0, "Hazır");
         Ok(report)
     };
 
@@ -422,13 +487,20 @@ fn squeeze_zip(
     output: &Path,
     quality: u8,
     max_dimension: Option<u32>,
+    progress: &dyn Fn(f32, &str),
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<(usize, usize), String> {
+    ensure_not_cancelled(cancelled)?;
+    progress(0.0, "Fayl oxunur...");
     let file = File::open(input).map_err(|e| format!("Cannot open {}: {e}", input.display()))?;
     let mut archive = ZipArchive::new(file)
         .map_err(|e| format!("{} is not a valid Office file: {e}", input.display()))?;
 
+    let archive_len = archive.len().max(1);
     let mut entries: Vec<(String, Vec<u8>)> = Vec::with_capacity(archive.len());
     for index in 0..archive.len() {
+        ensure_not_cancelled(cancelled)?;
+        progress(0.20 * index as f32 / archive_len as f32, "Fayl oxunur...");
         let mut entry = archive
             .by_index(index)
             .map_err(|e| format!("Cannot read an entry from {}: {e}", input.display()))?;
@@ -447,11 +519,23 @@ fn squeeze_zip(
     let mut media: HashMap<String, Vec<u8>> = HashMap::new();
     let mut images_seen = 0usize;
     let mut images_changed = 0usize;
+    let media_total = entries
+        .iter()
+        .filter(|(name, _)| is_media_image(name))
+        .count()
+        .max(1);
+    let mut media_done = 0usize;
 
     for (name, data) in &entries {
         if !is_media_image(name) {
             continue;
         }
+        ensure_not_cancelled(cancelled)?;
+        media_done += 1;
+        progress(
+            0.20 + 0.50 * (media_done as f32 / media_total as f32),
+            "Şəkillər sıxılır...",
+        );
         images_seen += 1;
         let Some((encoded, _)) = optimize_image(data, quality, max_dimension) else {
             continue;
@@ -501,7 +585,13 @@ fn squeeze_zip(
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
-    for (name, data) in entries {
+    let entries_total = entries.len().max(1);
+    for (index, (name, data)) in entries.into_iter().enumerate() {
+        ensure_not_cancelled(cancelled)?;
+        progress(
+            0.72 + 0.26 * (index as f32 / entries_total as f32),
+            "Nəticə yazılır...",
+        );
         let mut name = name;
         let mut data = data;
         if let Some(new_name) = replacements.get(&name) {
@@ -719,7 +809,12 @@ struct PdfImageJob {
 }
 
 impl PdfJob {
-    fn load(input: &Path) -> Result<Self, String> {
+    fn load(
+        input: &Path,
+        progress: &dyn Fn(f32, &str),
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Self, String> {
+        ensure_not_cancelled(cancelled)?;
         let document = lopdf::Document::load(input)
             .map_err(|e| format!("Cannot read {} as a PDF: {e}", input.display()))?;
 
@@ -740,8 +835,11 @@ impl PdfJob {
         let mut images = Vec::new();
         let mut decoded_pixels = 0u64;
         const MAX_DECODED_PIXELS: u64 = 220_000_000;
+        let object_count = document.objects.len().max(1);
 
-        for (&id, object) in &document.objects {
+        for (index, (&id, object)) in document.objects.iter().enumerate() {
+            ensure_not_cancelled(cancelled)?;
+            progress(index as f32 / object_count as f32, "PDF oxunur...");
             let Object::Stream(stream) = object else {
                 continue;
             };
@@ -792,6 +890,7 @@ impl PdfJob {
             });
         }
 
+        progress(1.0, "PDF oxunur...");
         Ok(Self {
             document,
             images,
@@ -811,11 +910,19 @@ impl PdfJob {
         output: &Path,
         quality: u8,
         max_dimension: Option<u32>,
+        progress: &dyn Fn(f32, &str),
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<(usize, usize), String> {
         let mut document = self.document.clone();
         let mut images_changed = 0usize;
+        let image_total = self.images.len().max(1);
 
-        for job in &mut self.images {
+        for (index, job) in self.images.iter_mut().enumerate() {
+            ensure_not_cancelled(cancelled)?;
+            progress(
+                0.05 + 0.70 * (index as f32 / image_total as f32),
+                "Şəkillər sıxılır...",
+            );
             let Some(encoded) = job.encode(quality, max_dimension) else {
                 continue;
             };
@@ -838,11 +945,14 @@ impl PdfJob {
             images_changed += 1;
         }
 
+        ensure_not_cancelled(cancelled)?;
+        progress(0.80, "PDF yazılır...");
         let mut file =
             File::create(output).map_err(|e| format!("Cannot create {}: {e}", output.display()))?;
         document
             .save_to(&mut file)
             .map_err(|e| format!("Cannot write {}: {e}", output.display()))?;
+        progress(0.98, "PDF yazılır...");
         Ok((self.images_seen, images_changed))
     }
 }
@@ -1202,6 +1312,55 @@ mod tests {
             .get_pages()
             .len();
         assert_eq!(pages, 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reports_progress_and_stops_when_cancelled() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        let dir = temp_dir("progress");
+        let input = dir.join("sample.docx");
+        write_docx(&input, &noisy_png(900, 700));
+
+        // A full run reports a monotonic 0..=1 progress and ends at 1.0.
+        let values = Arc::new(Mutex::new(Vec::new()));
+        let recorded = values.clone();
+        let report = squeeze_file_with_progress(
+            &input,
+            Some(&dir),
+            &Options::default(),
+            &|fraction, _| recorded.lock().unwrap().push(fraction),
+            &|| false,
+        )
+        .unwrap();
+        assert!(report.output_bytes < report.original_bytes);
+        let values = values.lock().unwrap();
+        assert!(!values.is_empty());
+        assert_eq!(*values.last().unwrap(), 1.0);
+        assert!(values.iter().all(|value| (0.0..=1.0).contains(value)));
+        assert!(values.windows(2).all(|pair| pair[1] + 1e-4 >= pair[0]));
+        drop(values);
+        let _ = fs::remove_file(&report.output);
+
+        // Cancelling after progress starts leaves no output or temp files.
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_on_progress = cancel.clone();
+        let result = squeeze_file_with_progress(
+            &input,
+            Some(&dir),
+            &Options::default(),
+            &|fraction, _| {
+                if fraction >= 0.20 {
+                    cancel_on_progress.store(true, Ordering::SeqCst);
+                }
+            },
+            &|| cancel.load(Ordering::SeqCst),
+        );
+        let error = result.unwrap_err();
+        assert!(is_cancelled_error(&error));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
 

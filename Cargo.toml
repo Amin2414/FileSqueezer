@@ -1,6 +1,6 @@
 [package]
 name = "file-squeezer"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "FileSqueezer - shrink Office and PDF files under a size limit by recompressing embedded pictures"
 license = "MIT"
@@ -19,6 +19,7 @@ rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 winapi = { version = "0.3", features = ["winhttp", "minwindef", "winnt"] }
+raw-window-handle = "0.6"
 
 [profile.release]
 opt-level = "s"

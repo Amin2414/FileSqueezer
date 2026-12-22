@@ -1288,12 +1288,13 @@ dependencies = [
 
 [[package]]
 name = "file-squeezer"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "eframe",
  "egui",
  "image",
  "lopdf",
+ "raw-window-handle",
  "rfd",
  "serde",
  "serde_json",
