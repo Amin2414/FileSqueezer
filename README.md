@@ -2,8 +2,6 @@
 
 Office (`.xlsx`, `.docx`, `.pptx` və s.), PDF və şəkil (`.png`, `.jpg`, `.jpeg`) fayllarını ölçü limitindən (susmaya görə **5 MB**) aşağı salan Windows masaüstü proqramı. Faylın içindəki şəkillər yenidən sıxılır; vərəqlər, slaydlar, mətn, düsturlar, səhifələr və şəkillər faylda qalır. Orijinal fayl heç vaxt dəyişdirilmir — yanında `<ad>_1.<uzantı>`, `<ad>_2.<uzantı>`, ... adı ilə yeni nüsxə yazılır.
 
-Müəllif: **Amin İsmayılov**.
-
 ## Xüsusiyyətlər
 
 - Dəstəklənən formatlar: `.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.docx`, `.docm`, `.dotx`, `.dotm`, `.pptx`, `.pptm`, `.potx`, `.ppsx`, `.pdf`, `.png`, `.jpg`, `.jpeg`.
