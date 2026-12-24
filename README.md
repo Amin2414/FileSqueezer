@@ -17,12 +17,12 @@ Office (`.xlsx`, `.docx`, `.pptx` və s.), PDF və şəkil (`.png`, `.jpg`, `.jp
 - Şəkillərin maksimum ölçüsü addım-addım azaldılır: `2400 → 1900 → 1500 → 1150 → 900 → 700 → 540 → 420 → 320 → 240 → 180 px` (əvvəlcə tam ölçü yoxlanılır).
 - Hədəf ölçüyə çatmaq mümkün olmadıqda belə proqram ən kiçik mümkün nəticəni yazır və bunu "Maksimum sıxıldı" kimi göstərir.
 - Faylın yanında boş olmayan ilk nömrə seçilir: `hesabat_1.pdf`, `hesabat_2.pdf`, `hesabat_3.pdf`, ... Mövcud fayllar heç vaxt üzərinə yazılmır.
-- Çoxfayllı növbə: bir neçə fayl seçib sıxmaq, sürüşdürüb buraxmaq və ya Explorer-də çoxseçimlə sağ düymə menyusundan istifadə etmək olar. Bir neçə fayl eyni qovluqdan seçildikdə və çıxış qovluğu göstərilmədikdə proqram həmin qovluqda `Sıxılmış fayllar`, sonra `Sıxılmış fayllar_1`, `Sıxılmış fayllar_2`, ... adlı alt qovluq yaradır və nəticələri oraya yazır.
+- Çoxfayllı növbə: bir neçə fayl seçib sıxmaq, sürüşdürüb buraxmaq və ya Explorer-də çoxseçimlə sağ düymə menyusundan istifadə etmək olar. Bir neçə fayl eyni qovluqdan seçildikdə və çıxış qovluğu göstərilmədikdə proqram həmin qovluqda seçilmiş interfeys dilinin adı ilə alt qovluq yaradır və nəticələri oraya yazır: azərbaycanca `Sıxılmış fayllar`, rusca `Сжатые файлы`, ingiliscə `Squeezed files` (susmaya görə azərbaycanca). Ad tutulduqda `_1`, `_2`, ... əlavə olunur.
 - Sıxma bitdikdə Explorer avtomatik açılmır; nəticə və ya qovluq yolu status sətrində göstərilir. Lazım olduqda hər faylın yanındakı **"Faylı göstər"** düyməsi ilə nəticəni Explorer-də görmək olar.
 - Sıxma zamanı tək ümumi irəliləyiş çubuğu göstərilir; faiz göstəricisi və cari fayl adı çubuğun üstündə ayrıca yazılır.
 - **"Hamısını ləğv et"** düyməsi cari faylı dayandırır, növbədə qalan bütün tapşırıqları saxlayır və yarımçıq/müvəqqəti çıxış fayllarını silir.
 - Proqram kiçik pəncərə ilə açılır; logo pəncərə başlığında, tapşırıq çubuğunda və Explorer menyusunda görünür.
-- **Görünüş ayarları:** pəncərənin yuxarı sağ küncündəki **"Görünüş"** düyməsi ilə mövzu seçilir — **İşıqlı**, **Qaranlıq** və ya **Gecə yarısı** (dərin tünd göy-qara-mavi vurğulu mövzu) — həmçinin interfeys ölçüsü (`90%`, `100%`, `110%`, `125%`). Seçim dərhal tətbiq olunur və `%LOCALAPPDATA%\FileSqueezer\settings.json` faylında yadda saxlanılır. Panel xaricində istənilən yerə klikləyəndə ayarlar özü bağlanır. İnterfeys ölçüsü dəyişdikdə tətbiq pəncərəsi də həmin nisbətdə kiçilir/böyüyür (məsələn, 100%-dən 90%-ə keçəndə boş sahə yığcamlaşdırılır).
+- **Görünüş ayarları:** pəncərənin yuxarı sağ küncündəki **"Görünüş"** düyməsi ilə üç dil yan-yana seçilir — **Azərbaycanca** (susmaya görə), **Русский**, **English** — həmçinin mövzu (**İşıqlı**, **Qaranlıq**, **Gecə yarısı** (dərin tünd göy-qara-mavi vurğulu mövzu)) və interfeys ölçüsü (`90%`, `100%`, `110%`, `125%`). Bütün mətnlər (düymələr, status xətləri, irəliləyiş etiketləri, xətalar, dialoqlar, mövzu təsvirləri, çoxfayllı nəticə qovluğunun adı) seçilmiş dilə uyğun dəyişir; rus və ingilis dillərində çoxluq formaları düzgün işlənir. Seçimlər dərhal tətbiq olunur, `%LOCALAPPDATA%\FileSqueezer\settings.json` faylında yadda saxlanılır və proqram yenidən açılanda bərpa olunur. Panel xaricində istənilən yerə klikləyəndə ayarlar özü bağlanır. İnterfeys ölçüsü dəyişdikdə tətbiq pəncərəsi də həmin nisbətdə kiçilir/böyüyür (məsələn, 100%-dən 90%-ə keçəndə boş sahə yığcamlaşdırılır).
 - **Vizuallıq:** bütün düymələrin tintli çərçivəsi var; üzərinə gələndə və basılanda rəng və çərçivə yumşaq animasiya ilə dəyişir. Pəncərə və ayarlar paneli ləngiməsiz, dərhal görünür. Hər mövzu özünəməxsus vurğu (accent) rənginə malikdir.
 - Yeniləmələr açılış zamanı GitHub-dan avtomatik yoxlanılır; yeni versiya varsa, modal pəncərə açılmır — yalnız pəncərənin altındakı kiçik sətirdə istəyə bağlı **"Yenilə"** düyməsi göstərilir.
 
@@ -35,8 +35,8 @@ Office (`.xlsx`, `.docx`, `.pptx` və s.), PDF və şəkil (`.png`, `.jpg`, `.jp
 
 ## İstifadə
 
-- **Explorer sağ düymə menyusu:** dəstəklənən fayl (və ya bir neçə fayl) seçin → sağ düymə → **"FileSqueezer ilə sıx"**. Proqram açılır, növbə avtomatik başlayır və nəticələri mənbə faylın yanına yazır. Bir neçə fayl seçilibsə, onlar eyni qovluqdadırsa, nəticələr avtomatik yaradılan `Sıxılmış fayllar` (və ya `Sıxılmış fayllar_1`, `_2`, ...) alt qovluğuna yazılır; nəticə yolu status sətrində göstərilir, Explorer avtomatik açılmır.
-- **GUI:** `FileSqueezer.exe` faylını açın, faylları sürüşdürüb buraxın və ya "Fayl əlavə et..." düyməsini basın, istəsəniz çıxış qovluğunu və hədəf MB dəyərini dəyişin, sonra **"Sıx"** düyməsini basın. Görünüşü dəyişmək üçün yuxarı sağdakı **"Görünüş"** düyməsindən istifadə edin.
+- **Explorer sağ düymə menyusu:** dəstəklənən fayl (və ya bir neçə fayl) seçin → sağ düymə → **"FileSqueezer ilə sıx"**. Proqram açılır, növbə avtomatik başlayır və nəticələri mənbə faylın yanına yazır. Bir neçə fayl seçilibsə, onlar eyni qovluqdadırsa, nəticələr avtomatik yaradılan və seçilmiş dilə uyğun adlanan `Sıxılmış fayllar` / `Сжатые файлы` / `Squeezed files` (və ya `_1`, `_2`, ...) alt qovluğuna yazılır; nəticə yolu status sətrində göstərilir, Explorer avtomatik açılmır.
+- **GUI:** `FileSqueezer.exe` faylını açın, faylları sürüşdürüb buraxın və ya "Fayl əlavə et..." düyməsini basın, istəsəniz çıxış qovluğunu və hədəf MB dəyərini dəyişin, sonra **"Sıx"** düyməsini basın. Dil, mövzu və ölçünü dəyişmək üçün yuxarı sağdakı **"Görünüş"** düyməsindən istifadə edin.
 - **Əmr sətri:** `FileSqueezer.exe --squeeze "C:\yol\fayl.pdf" [daha çox fayl...]` — proqram açılır və göstərilən faylları növbəyə əlavə edib avtomatik sıxır.
 
 Nəticə fayllar:
@@ -71,7 +71,7 @@ Skript formatlaşdırma, testlər, release build-lər, MSIX qablaşdırma/imzala
 
 ## Layihə strukturu
 
-- `src\` — GUI (`main.rs`), sıxma məntiqi (`squeeze.rs`), yeniləmə (`update.rs`)
+- `src\` — GUI (`main.rs`), lokalizasiya (`i18n.rs`), sıxma məntiqi (`squeeze.rs`), yeniləmə (`update.rs`)
 - `explorer\` — Windows 11 üst səviyyə kontekst menyusu üçün COM DLL (`IExplorerCommand`)
 - `installer\` — `FileSqueezerSetup.exe` quraşdırıcı/silinmə proqramı (payload Rust binary daxilində ZIP kimi saxlanılır)
 - `assets\` — logo/ikon, manifestlər, sparse MSIX manifesti, sertifikat

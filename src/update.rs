@@ -22,6 +22,8 @@ use winapi::um::winhttp::{
     WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
 };
 
+use crate::i18n::Language;
+
 const REPO: &str = "Amin2414/FileSqueezer";
 const API_HOST: &str = "api.github.com";
 const API_PATH: &str = "/repos/Amin2414/FileSqueezer/releases/latest";
@@ -72,16 +74,16 @@ impl Drop for Handle {
 }
 
 /// Split an HTTPS URL into the host and the path passed to WinHTTP.
-fn split_https(url: &str) -> Result<(String, String), String> {
+fn split_https(url: &str, language: Language) -> Result<(String, String), String> {
     let rest = url
         .strip_prefix("https://")
-        .ok_or_else(|| "only HTTPS update URLs are supported".to_string())?;
+        .ok_or_else(|| language.err_https_only().to_string())?;
     let (host, path) = match rest.find('/') {
         Some(index) => (&rest[..index], &rest[index..]),
         None => (rest, "/"),
     };
     if host.is_empty() {
-        return Err("the update URL has no host".to_string());
+        return Err(language.err_update_no_host().to_string());
     }
     Ok((host.to_string(), path.to_string()))
 }
@@ -97,8 +99,8 @@ struct Request {
 
 /// Open a request and return it after the headers have been received. The
 /// caller reads the body with `read_response`.
-fn request(url: &str, user_agent: &str) -> Result<Request, String> {
-    let (host, path) = split_https(url)?;
+fn request(url: &str, user_agent: &str, language: Language) -> Result<Request, String> {
+    let (host, path) = split_https(url, language)?;
     let agent = wide(user_agent);
     let session = unsafe {
         WinHttpOpen(
@@ -111,7 +113,7 @@ fn request(url: &str, user_agent: &str) -> Result<Request, String> {
     };
     let session = Handle(session);
     if session.0.is_null() {
-        return Err(last_error("cannot open a WinHTTP session"));
+        return Err(last_error(language.update_ctx_session()));
     }
     unsafe {
         WinHttpSetTimeouts(session.0, 10_000, 15_000, 15_000, 30_000);
@@ -122,7 +124,7 @@ fn request(url: &str, user_agent: &str) -> Result<Request, String> {
         WinHttpConnect(session.0, host_w.as_ptr(), INTERNET_DEFAULT_HTTPS_PORT, 0)
     });
     if connect.0.is_null() {
-        return Err(last_error("cannot connect to GitHub"));
+        return Err(last_error(language.update_ctx_connect()));
     }
 
     let verb = wide("GET");
@@ -139,7 +141,7 @@ fn request(url: &str, user_agent: &str) -> Result<Request, String> {
         )
     });
     if req.0.is_null() {
-        return Err(last_error("cannot create the update request"));
+        return Err(last_error(language.update_ctx_create_request()));
     }
 
     let headers = wide(&format!(
@@ -158,10 +160,10 @@ fn request(url: &str, user_agent: &str) -> Result<Request, String> {
         )
     };
     if sent == 0 {
-        return Err(last_error("cannot send the update request"));
+        return Err(last_error(language.update_ctx_send_request()));
     }
     if unsafe { WinHttpReceiveResponse(req.0, ptr::null_mut()) } == 0 {
-        return Err(last_error("GitHub did not answer the update request"));
+        return Err(last_error(language.update_ctx_no_answer()));
     }
 
     let mut status: DWORD = 0;
@@ -177,10 +179,10 @@ fn request(url: &str, user_agent: &str) -> Result<Request, String> {
         )
     };
     if queried == 0 {
-        return Err(last_error("cannot read the GitHub response status"));
+        return Err(last_error(language.update_ctx_read_status()));
     }
     if status != 200 {
-        return Err(format!("GitHub returned HTTP {}", status));
+        return Err(language.err_update_http_status(status));
     }
     Ok(Request {
         handle: req,
@@ -193,6 +195,7 @@ fn request(url: &str, user_agent: &str) -> Result<Request, String> {
 fn read_response(
     req: &Request,
     mut sink: impl FnMut(&[u8]) -> Result<(), String>,
+    language: Language,
 ) -> Result<(), String> {
     let mut buffer = vec![0u8; 64 * 1024];
     loop {
@@ -206,7 +209,7 @@ fn read_response(
             )
         };
         if ok == 0 {
-            return Err(last_error("cannot read the GitHub response"));
+            return Err(last_error(language.update_ctx_read_response()));
         }
         if read == 0 {
             return Ok(());
@@ -215,36 +218,52 @@ fn read_response(
     }
 }
 
-fn https_get(url: &str, user_agent: &str) -> Result<Vec<u8>, String> {
-    let req = request(url, user_agent)?;
+fn https_get(url: &str, user_agent: &str, language: Language) -> Result<Vec<u8>, String> {
+    let req = request(url, user_agent, language)?;
     let mut body = Vec::new();
-    read_response(&req, |chunk| {
-        body.extend_from_slice(chunk);
-        Ok(())
-    })?;
+    read_response(
+        &req,
+        |chunk| {
+            body.extend_from_slice(chunk);
+            Ok(())
+        },
+        language,
+    )?;
     Ok(body)
 }
 
 /// Download a release asset to `dest`, replacing a partial file on failure.
-pub fn download(url: &str, dest: &Path) -> Result<u64, String> {
+pub fn download(url: &str, dest: &Path, language: Language) -> Result<u64, String> {
     if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("cannot create {}: {}", parent.display(), e))?;
+        fs::create_dir_all(parent).map_err(|e| {
+            language.err_update_download_create(&parent.display().to_string(), &e.to_string())
+        })?;
     }
-    let req = request(url, &format!("FileSqueezer/{}", env!("CARGO_PKG_VERSION")))?;
-    let file =
-        File::create(dest).map_err(|e| format!("cannot create {}: {}", dest.display(), e))?;
+    let req = request(
+        url,
+        &format!("FileSqueezer/{}", env!("CARGO_PKG_VERSION")),
+        language,
+    )?;
+    let file = File::create(dest).map_err(|e| {
+        language.err_update_download_create(&dest.display().to_string(), &e.to_string())
+    })?;
     let mut out = BufWriter::new(file);
     let mut total: u64 = 0;
-    let result = read_response(&req, |chunk| {
-        out.write_all(chunk)
-            .map_err(|e| format!("cannot write {}: {}", dest.display(), e))?;
-        total += chunk.len() as u64;
-        Ok(())
-    });
+    let result = read_response(
+        &req,
+        |chunk| {
+            out.write_all(chunk).map_err(|e| {
+                language.err_update_download_write(&dest.display().to_string(), &e.to_string())
+            })?;
+            total += chunk.len() as u64;
+            Ok(())
+        },
+        language,
+    );
     if let Err(e) = result.and_then(|_| {
-        out.flush()
-            .map_err(|e| format!("cannot finish {}: {}", dest.display(), e))
+        out.flush().map_err(|e| {
+            language.err_update_download_finish(&dest.display().to_string(), &e.to_string())
+        })
     }) {
         drop(out);
         let _ = fs::remove_file(dest);
@@ -282,9 +301,13 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
     false
 }
 
-fn parse_release(json: &[u8], current: &str) -> Result<Option<Release>, String> {
+fn parse_release(
+    json: &[u8],
+    current: &str,
+    language: Language,
+) -> Result<Option<Release>, String> {
     let api: ApiRelease = serde_json::from_slice(json)
-        .map_err(|e| format!("GitHub returned an invalid release: {}", e))?;
+        .map_err(|e| language.err_update_invalid_release(&e.to_string()))?;
     let version = api
         .tag_name
         .trim()
@@ -307,12 +330,13 @@ fn parse_release(json: &[u8], current: &str) -> Result<Option<Release>, String> 
 }
 
 /// Return the newest release when it is newer than the running build.
-pub fn check_latest() -> Result<Option<Release>, String> {
+pub fn check_latest(language: Language) -> Result<Option<Release>, String> {
     let body = https_get(
         &format!("https://{}{}", API_HOST, API_PATH),
         &format!("FileSqueezer/{}", env!("CARGO_PKG_VERSION")),
+        language,
     )?;
-    parse_release(&body, env!("CARGO_PKG_VERSION"))
+    parse_release(&body, env!("CARGO_PKG_VERSION"), language)
 }
 
 /// Release page for the project.
@@ -338,22 +362,22 @@ pub fn cleanup_downloads() {
 ///
 /// Windows refuses to overwrite a running executable, so a tiny detached
 /// command script waits for the process to end, swaps the files and relaunches.
-pub fn apply_downloaded_update(downloaded: &Path) -> Result<(), String> {
-    let current = std::env::current_exe()
-        .map_err(|e| format!("cannot locate the running executable: {}", e))?;
+pub fn apply_downloaded_update(downloaded: &Path, language: Language) -> Result<(), String> {
+    let current =
+        std::env::current_exe().map_err(|e| language.err_update_locate_exe(&e.to_string()))?;
     let script = download_dir().join("apply-update.cmd");
     let text = format!(
         "@echo off\r\nsetlocal\r\nset \"NEW={new}\"\r\nset \"CUR={cur}\"\r\nset /a tries=0\r\n:retry\r\nset /a tries+=1\r\nmove /Y \"%NEW%\" \"%CUR%\" >nul 2>&1\r\nif not errorlevel 1 goto done\r\nif %tries% GEQ 45 goto fallback\r\ntimeout /t 1 /nobreak >nul\r\ngoto retry\r\n:done\r\nstart \"\" \"%CUR%\"\r\ngoto end\r\n:fallback\r\nstart \"\" \"%NEW%\"\r\n:end\r\ndel \"%~f0\"\r\n",
         new = downloaded.display(),
         cur = current.display()
     );
-    fs::write(&script, text).map_err(|e| format!("cannot write the update launcher: {}", e))?;
+    fs::write(&script, text).map_err(|e| language.err_update_write_launcher(&e.to_string()))?;
     Command::new("cmd")
         .args(["/C", &script.to_string_lossy()])
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("cannot start the update launcher: {}", e))
+        .map_err(|e| language.err_update_start_launcher(&e.to_string()))
 }
 
 #[cfg(test)]
@@ -373,15 +397,34 @@ mod tests {
     #[test]
     fn splits_https_urls() {
         assert_eq!(
-            split_https("https://api.github.com/repos/Amin2414/FileSqueezer/releases/latest")
-                .unwrap(),
+            split_https(
+                "https://api.github.com/repos/Amin2414/FileSqueezer/releases/latest",
+                Language::English
+            )
+            .unwrap(),
             (
                 "api.github.com".to_string(),
                 "/repos/Amin2414/FileSqueezer/releases/latest".to_string()
             )
         );
-        assert!(split_https("http://example.com").is_err());
-        assert!(split_https("https://").is_err());
+        assert!(split_https("http://example.com", Language::English).is_err());
+        assert!(split_https("https://", Language::English).is_err());
+    }
+
+    #[test]
+    fn localizes_update_errors() {
+        assert_eq!(
+            split_https("http://example.com", Language::Russian).unwrap_err(),
+            "Поддерживаются только HTTPS-адреса обновлений."
+        );
+        assert_eq!(
+            Language::Azerbaijani.err_update_http_status(404),
+            "GitHub HTTP 404 qaytardı."
+        );
+        assert_eq!(
+            Language::English.err_update_http_status(404),
+            "GitHub returned HTTP 404."
+        );
     }
 
     #[test]
@@ -394,12 +437,16 @@ mod tests {
                 {"name": "FileSqueezer.exe", "browser_download_url": "https://example.com/FileSqueezer.exe"}
             ]
         }"#;
-        let release = parse_release(json, "0.1.0").unwrap().unwrap();
+        let release = parse_release(json, "0.1.0", Language::English)
+            .unwrap()
+            .unwrap();
         assert_eq!(release.version, "0.1.1");
         assert_eq!(
             release.download_url.as_deref(),
             Some("https://example.com/FileSqueezer.exe")
         );
-        assert!(parse_release(json, "0.1.1").unwrap().is_none());
+        assert!(parse_release(json, "0.1.1", Language::English)
+            .unwrap()
+            .is_none());
     }
 }

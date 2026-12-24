@@ -21,6 +21,8 @@ use lopdf::{Dictionary, Object, ObjectId, Stream};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use crate::i18n::Language;
+
 pub const DEFAULT_TARGET_MB: f64 = 5.0;
 
 /// JPEG quality ladder, from best to smallest.
@@ -70,12 +72,15 @@ pub struct Options {
     /// reaches it; if even the lowest quality cannot reach it, the smallest
     /// result is kept and the report says so.
     pub target_mb: f64,
+    /// Language of progress labels and error messages.
+    pub language: Language,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Self {
             target_mb: DEFAULT_TARGET_MB,
+            language: Language::Azerbaijani,
         }
     }
 }
@@ -203,7 +208,7 @@ struct OutputReservation {
 }
 
 impl OutputReservation {
-    fn new(input: &Path, output_dir: Option<&Path>) -> Result<Self, String> {
+    fn new(input: &Path, output_dir: Option<&Path>, language: Language) -> Result<Self, String> {
         let parent = output_dir
             .filter(|dir| !dir.as_os_str().is_empty())
             .map(Path::to_path_buf)
@@ -239,11 +244,12 @@ impl OutputReservation {
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                     counter = counter.saturating_add(1);
                     if counter == u32::MAX {
-                        return Err("No free output file name is available.".to_string());
+                        return Err(language.err_no_free_output_name().to_string());
                     }
                 }
                 Err(error) => {
-                    return Err(format!("Cannot create {}: {error}", candidate.display()));
+                    return Err(language
+                        .err_cannot_create(&candidate.display().to_string(), &error.to_string()));
                 }
             }
         }
@@ -278,28 +284,27 @@ pub fn squeeze_file_with_progress(
     progress: &dyn Fn(f32, &str),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Report, String> {
+    let language = options.language;
     if !input.is_file() {
-        return Err(format!("File not found: {}", input.display()));
+        return Err(language.err_file_not_found(&input.display().to_string()));
     }
     let ext = extension(input);
     if !SUPPORTED_EXTENSIONS.contains(&ext.as_str()) {
-        return Err(format!(
-            "Unsupported file type .{ext}. Supported: {}",
-            SUPPORTED_EXTENSIONS.join(", ")
-        ));
+        return Err(language.err_unsupported_type(&ext, &SUPPORTED_EXTENSIONS.join(", ")));
     }
 
     let original_bytes = fs::metadata(input)
-        .map_err(|e| format!("Cannot read {}: {e}", input.display()))?
+        .map_err(|e| language.err_cannot_read(&input.display().to_string(), &e.to_string()))?
         .len();
     let target_mb = options.target_mb.max(0.1);
     let target_bytes = (target_mb * 1024.0 * 1024.0).round() as u64;
-    let mut reservation = OutputReservation::new(input, output_dir)?;
+    let mut reservation = OutputReservation::new(input, output_dir, language)?;
     let output = reservation.path.clone();
     if let Some(parent) = output.parent() {
         if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Cannot create {}: {e}", parent.display()))?;
+            fs::create_dir_all(parent).map_err(|e| {
+                language.err_cannot_create(&parent.display().to_string(), &e.to_string())
+            })?;
         }
     }
 
@@ -330,25 +335,27 @@ pub fn squeeze_file_with_progress(
                 target_bytes,
                 progress,
                 cancelled,
+                language,
             );
         }
-        progress(0.0, "Hazırlanır...");
+        progress(0.0, language.preparing());
         ensure_not_cancelled(cancelled)?;
         let mut pdf_job = if ext == "pdf" {
-            progress(0.01, "PDF oxunur...");
+            progress(0.01, language.progress_reading_pdf());
             Some(PdfJob::load(
                 input,
                 &|sub: f32, label: &str| {
                     progress(0.01 + 0.11 * sub.clamp(0.0, 1.0), label);
                 },
                 cancelled,
+                language,
             )?)
         } else {
             None
         };
         ensure_not_cancelled(cancelled)?;
         let pdf_full_dimension = pdf_job.as_ref().and_then(PdfJob::max_dimension);
-        progress(0.12, "Şəkillər sıxılır...");
+        progress(0.12, language.progress_squeezing_images());
 
         // Each `evaluate` call tries one (dimension, quality) pair.  Spread
         // the progress over a generous attempt budget so the bar advances on
@@ -367,8 +374,18 @@ pub fn squeeze_file_with_progress(
             };
             let _ = fs::remove_file(&temp);
             let result = match &mut pdf_job {
-                Some(job) => job.render(&temp, quality, max_dim, &sub_progress, cancelled),
-                None => squeeze_zip(input, &temp, quality, max_dim, &sub_progress, cancelled),
+                Some(job) => {
+                    job.render(&temp, quality, max_dim, &sub_progress, cancelled, language)
+                }
+                None => squeeze_zip(
+                    input,
+                    &temp,
+                    quality,
+                    max_dim,
+                    &sub_progress,
+                    cancelled,
+                    language,
+                ),
             };
             let (images_seen, images_changed) = match result {
                 Ok(value) => value,
@@ -382,7 +399,7 @@ pub fn squeeze_file_with_progress(
                 return Err(error);
             }
             let output_bytes = fs::metadata(&temp)
-                .map_err(|e| format!("Cannot read the result: {e}"))?
+                .map_err(|e| language.err_cannot_read(&temp.display().to_string(), &e.to_string()))?
                 .len();
             Ok(Report {
                 input: input.to_path_buf(),
@@ -427,7 +444,7 @@ pub fn squeeze_file_with_progress(
                     .map(|current| low.output_bytes < current.output_bytes)
                     .unwrap_or(true);
                 if smaller {
-                    replace_file(&temp, &best_temp)?;
+                    replace_file(&temp, &best_temp, language)?;
                     smallest = Some(low);
                 } else {
                     let _ = fs::remove_file(&temp);
@@ -437,7 +454,7 @@ pub fn squeeze_file_with_progress(
 
             // The target is reachable at this resolution: find the highest
             // quality that still meets it with a binary search over the ladder.
-            replace_file(&temp, &best_temp)?;
+            replace_file(&temp, &best_temp, language)?;
             let mut chosen = low;
             let mut left = 0usize;
             let mut right = qualities.len() - 1;
@@ -446,7 +463,7 @@ pub fn squeeze_file_with_progress(
                 let mid = (left + right) / 2;
                 let candidate = evaluate(qualities[mid], dim)?;
                 if candidate.output_bytes <= target_bytes {
-                    replace_file(&temp, &best_temp)?;
+                    replace_file(&temp, &best_temp, language)?;
                     chosen = candidate;
                     right = mid;
                 } else {
@@ -461,11 +478,11 @@ pub fn squeeze_file_with_progress(
         ensure_not_cancelled(cancelled)?;
         let report = match reachable.or(smallest) {
             Some(report) => report,
-            None => return Err("No picture could be recompressed.".to_string()),
+            None => return Err(language.err_no_picture_recompressed().to_string()),
         };
-        progress(0.92, "Nəticə yazılır...");
-        replace_file(&best_temp, &output)?;
-        progress(1.0, "Hazır");
+        progress(0.92, language.progress_writing_result());
+        replace_file(&best_temp, &output, language)?;
+        progress(1.0, language.progress_done());
         Ok(report)
     };
 
@@ -494,35 +511,39 @@ fn squeeze_image(
     target_bytes: u64,
     progress: &dyn Fn(f32, &str),
     cancelled: &dyn Fn() -> bool,
+    language: Language,
 ) -> Result<Report, String> {
     let ext = extension(input);
     let format = match ext.as_str() {
         "png" => ImageFormat::Png,
         "jpg" | "jpeg" => ImageFormat::Jpeg,
-        _ => return Err(format!("Unsupported picture type .{ext}.")),
+        _ => return Err(language.err_unsupported_picture(&ext)),
     };
 
-    progress(0.02, "Şəkil oxunur...");
+    progress(0.02, language.progress_reading_image());
     ensure_not_cancelled(cancelled)?;
     let reader = image::ImageReader::open(input)
-        .map_err(|e| format!("{} açıla bilmədi: {e}", input.display()))?
+        .map_err(|e| language.err_could_not_open(&input.display().to_string(), &e.to_string()))?
         .with_guessed_format()
-        .map_err(|e| format!("{} formatı oxunmadı: {e}", input.display()))?;
-    let mut decoder = reader
-        .into_decoder()
-        .map_err(|e| format!("{} şəkli oxunmadı: {e}", input.display()))?;
+        .map_err(|e| {
+            language.err_could_not_read_format(&input.display().to_string(), &e.to_string())
+        })?;
+    let mut decoder = reader.into_decoder().map_err(|e| {
+        language.err_could_not_decode_image(&input.display().to_string(), &e.to_string())
+    })?;
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
-    let mut source = DynamicImage::from_decoder(decoder)
-        .map_err(|e| format!("{} şəkli açıla bilmədi: {e}", input.display()))?;
+    let mut source = DynamicImage::from_decoder(decoder).map_err(|e| {
+        language.err_could_not_open_image(&input.display().to_string(), &e.to_string())
+    })?;
     source.apply_orientation(orientation);
     let (width, height) = source.dimensions();
     if width == 0 || height == 0 {
-        return Err("Şəklin ölçüsü sıfırdır.".to_string());
+        return Err(language.err_zero_image_size().to_string());
     }
     if u64::from(width) * u64::from(height) > 120_000_000 {
-        return Err(format!("Şəkil çox böyükdür ({}×{} px).", width, height));
+        return Err(language.err_image_too_large(width, height));
     }
     ensure_not_cancelled(cancelled)?;
 
@@ -543,8 +564,8 @@ fn squeeze_image(
         if format == ImageFormat::Png {
             // PNG is lossless, so only the pixel dimensions can make it
             // smaller. The encoder itself always uses the best compression.
-            progress(base, "Şəkil sıxılır...");
-            let encoded = encode_image(picture, format, 100)?;
+            progress(base, language.progress_squeezing_image());
+            let encoded = encode_image(picture, format, 100, language)?;
             if encoded.len() as u64 <= target_bytes {
                 reachable = Some((encoded, 100, effective));
                 break 'dimensions;
@@ -560,8 +581,8 @@ fn squeeze_image(
         }
 
         let lowest_quality = *QUALITIES.last().unwrap_or(&16);
-        progress(base, "Şəkil sıxılır...");
-        let low = encode_image(picture, format, lowest_quality)?;
+        progress(base, language.progress_squeezing_image());
+        let low = encode_image(picture, format, lowest_quality, language)?;
         if low.len() as u64 > target_bytes {
             if best
                 .as_ref()
@@ -581,7 +602,7 @@ fn squeeze_image(
         while left < right {
             ensure_not_cancelled(cancelled)?;
             let mid = (left + right) / 2;
-            let candidate = encode_image(picture, format, QUALITIES[mid])?;
+            let candidate = encode_image(picture, format, QUALITIES[mid], language)?;
             if candidate.len() as u64 <= target_bytes {
                 chosen = (candidate, QUALITIES[mid]);
                 right = mid;
@@ -596,20 +617,22 @@ fn squeeze_image(
     ensure_not_cancelled(cancelled)?;
     let (mut bytes, mut quality, mut max_dimension) = reachable
         .or(best)
-        .ok_or_else(|| "Şəkil sıxıla bilmədi.".to_string())?;
+        .ok_or_else(|| language.err_image_not_squeezed().to_string())?;
     let mut changed = true;
     if bytes.len() as u64 >= original_bytes {
         // Never inflate a picture that is already as small as it can be.
-        bytes = fs::read(input).map_err(|e| format!("{} oxuna bilmədi: {e}", input.display()))?;
+        bytes = fs::read(input)
+            .map_err(|e| language.err_cannot_read(&input.display().to_string(), &e.to_string()))?;
         quality = 100;
         max_dimension = None;
         changed = false;
     }
 
-    progress(0.95, "Nəticə yazılır...");
+    progress(0.95, language.progress_writing_result());
     ensure_not_cancelled(cancelled)?;
-    fs::write(output, &bytes).map_err(|e| format!("{} yazıla bilmədi: {e}", output.display()))?;
-    progress(1.0, "Hazır");
+    fs::write(output, &bytes)
+        .map_err(|e| language.err_could_not_write(&output.display().to_string(), &e.to_string()))?;
+    progress(1.0, language.progress_done());
 
     Ok(Report {
         input: input.to_path_buf(),
@@ -624,7 +647,12 @@ fn squeeze_image(
     })
 }
 
-fn encode_image(image: &DynamicImage, format: ImageFormat, quality: u8) -> Result<Vec<u8>, String> {
+fn encode_image(
+    image: &DynamicImage,
+    format: ImageFormat,
+    quality: u8,
+    language: Language,
+) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     match format {
         ImageFormat::Png => {
@@ -635,7 +663,7 @@ fn encode_image(image: &DynamicImage, format: ImageFormat, quality: u8) -> Resul
             );
             image
                 .write_with_encoder(encoder)
-                .map_err(|e| format!("PNG kodlanmadı: {e}"))?;
+                .map_err(|e| language.err_png_encode(&e.to_string()))?;
         }
         ImageFormat::Jpeg => {
             let rgb = image.to_rgb8();
@@ -643,22 +671,24 @@ fn encode_image(image: &DynamicImage, format: ImageFormat, quality: u8) -> Resul
                 image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality);
             encoder
                 .encode_image(&DynamicImage::ImageRgb8(rgb))
-                .map_err(|e| format!("JPEG kodlanmadı: {e}"))?;
+                .map_err(|e| language.err_jpeg_encode(&e.to_string()))?;
         }
-        _ => return Err("Dəstəklənməyən şəkil formatı.".to_string()),
+        _ => return Err(language.err_unsupported_image_format().to_string()),
     }
     Ok(bytes)
 }
 
-fn replace_file(source: &Path, target: &Path) -> Result<(), String> {
+fn replace_file(source: &Path, target: &Path, language: Language) -> Result<(), String> {
     if target.exists() {
-        fs::remove_file(target).map_err(|e| format!("Cannot replace {}: {e}", target.display()))?;
+        fs::remove_file(target).map_err(|e| {
+            language.err_cannot_replace(&target.display().to_string(), &e.to_string())
+        })?;
     }
     fs::rename(source, target).map_err(|e| {
-        format!(
-            "Cannot move {} to {}: {e}",
-            source.display(),
-            target.display()
+        language.err_cannot_move(
+            &source.display().to_string(),
+            &target.display().to_string(),
+            &e.to_string(),
         )
     })
 }
@@ -678,21 +708,26 @@ fn squeeze_zip(
     max_dimension: Option<u32>,
     progress: &dyn Fn(f32, &str),
     cancelled: &dyn Fn() -> bool,
+    language: Language,
 ) -> Result<(usize, usize), String> {
     ensure_not_cancelled(cancelled)?;
-    progress(0.0, "Fayl oxunur...");
-    let file = File::open(input).map_err(|e| format!("Cannot open {}: {e}", input.display()))?;
+    progress(0.0, language.progress_reading_file());
+    let file = File::open(input)
+        .map_err(|e| language.err_could_not_open(&input.display().to_string(), &e.to_string()))?;
     let mut archive = ZipArchive::new(file)
-        .map_err(|e| format!("{} is not a valid Office file: {e}", input.display()))?;
+        .map_err(|e| language.err_not_valid_office(&input.display().to_string(), &e.to_string()))?;
 
     let archive_len = archive.len().max(1);
     let mut entries: Vec<(String, Vec<u8>)> = Vec::with_capacity(archive.len());
     for index in 0..archive.len() {
         ensure_not_cancelled(cancelled)?;
-        progress(0.20 * index as f32 / archive_len as f32, "Fayl oxunur...");
-        let mut entry = archive
-            .by_index(index)
-            .map_err(|e| format!("Cannot read an entry from {}: {e}", input.display()))?;
+        progress(
+            0.20 * index as f32 / archive_len as f32,
+            language.progress_reading_file(),
+        );
+        let mut entry = archive.by_index(index).map_err(|e| {
+            language.err_cannot_read_entry(&input.display().to_string(), &e.to_string())
+        })?;
         if entry.is_dir() {
             continue;
         }
@@ -700,7 +735,7 @@ fn squeeze_zip(
         let mut data = Vec::with_capacity(entry.size() as usize);
         entry
             .read_to_end(&mut data)
-            .map_err(|e| format!("Cannot read {name}: {e}"))?;
+            .map_err(|e| language.err_could_not_read_named(&name, &e.to_string()))?;
         entries.push((name, data));
     }
 
@@ -723,7 +758,7 @@ fn squeeze_zip(
         media_done += 1;
         progress(
             0.20 + 0.50 * (media_done as f32 / media_total as f32),
-            "Şəkillər sıxılır...",
+            language.progress_squeezing_images(),
         );
         images_seen += 1;
         let Some((encoded, _)) = optimize_image(data, quality, max_dimension) else {
@@ -768,9 +803,9 @@ fn squeeze_zip(
         }
     }
 
-    let mut writer = ZipWriter::new(BufWriter::new(
-        File::create(output).map_err(|e| format!("Cannot create {}: {e}", output.display()))?,
-    ));
+    let mut writer = ZipWriter::new(BufWriter::new(File::create(output).map_err(|e| {
+        language.err_cannot_create(&output.display().to_string(), &e.to_string())
+    })?));
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
@@ -779,7 +814,7 @@ fn squeeze_zip(
         ensure_not_cancelled(cancelled)?;
         progress(
             0.72 + 0.26 * (index as f32 / entries_total as f32),
-            "Nəticə yazılır...",
+            language.progress_writing_result(),
         );
         let mut name = name;
         let mut data = data;
@@ -801,14 +836,14 @@ fn squeeze_zip(
         };
         writer
             .start_file(name, options)
-            .map_err(|e| format!("Cannot write the result: {e}"))?;
+            .map_err(|e| language.err_cannot_write_result(&e.to_string()))?;
         writer
             .write_all(&data)
-            .map_err(|e| format!("Cannot write the result: {e}"))?;
+            .map_err(|e| language.err_cannot_write_result(&e.to_string()))?;
     }
     writer
         .finish()
-        .map_err(|e| format!("Cannot finish the result: {e}"))?;
+        .map_err(|e| language.err_cannot_finish_result(&e.to_string()))?;
 
     Ok((images_seen, images_changed))
 }
@@ -1002,10 +1037,12 @@ impl PdfJob {
         input: &Path,
         progress: &dyn Fn(f32, &str),
         cancelled: &dyn Fn() -> bool,
+        language: Language,
     ) -> Result<Self, String> {
         ensure_not_cancelled(cancelled)?;
-        let document = lopdf::Document::load(input)
-            .map_err(|e| format!("Cannot read {} as a PDF: {e}", input.display()))?;
+        let document = lopdf::Document::load(input).map_err(|e| {
+            language.err_cannot_read_as_pdf(&input.display().to_string(), &e.to_string())
+        })?;
 
         // Masks and soft masks carry transparency; leave them untouched so the
         // main image and its mask always stay dimensionally compatible.
@@ -1028,7 +1065,10 @@ impl PdfJob {
 
         for (index, (&id, object)) in document.objects.iter().enumerate() {
             ensure_not_cancelled(cancelled)?;
-            progress(index as f32 / object_count as f32, "PDF oxunur...");
+            progress(
+                index as f32 / object_count as f32,
+                language.progress_reading_pdf(),
+            );
             let Object::Stream(stream) = object else {
                 continue;
             };
@@ -1079,7 +1119,7 @@ impl PdfJob {
             });
         }
 
-        progress(1.0, "PDF oxunur...");
+        progress(1.0, language.progress_reading_pdf());
         Ok(Self {
             document,
             images,
@@ -1101,6 +1141,7 @@ impl PdfJob {
         max_dimension: Option<u32>,
         progress: &dyn Fn(f32, &str),
         cancelled: &dyn Fn() -> bool,
+        language: Language,
     ) -> Result<(usize, usize), String> {
         let mut document = self.document.clone();
         let mut images_changed = 0usize;
@@ -1110,7 +1151,7 @@ impl PdfJob {
             ensure_not_cancelled(cancelled)?;
             progress(
                 0.05 + 0.70 * (index as f32 / image_total as f32),
-                "Şəkillər sıxılır...",
+                language.progress_squeezing_images(),
             );
             let Some(encoded) = job.encode(quality, max_dimension) else {
                 continue;
@@ -1135,13 +1176,14 @@ impl PdfJob {
         }
 
         ensure_not_cancelled(cancelled)?;
-        progress(0.80, "PDF yazılır...");
-        let mut file =
-            File::create(output).map_err(|e| format!("Cannot create {}: {e}", output.display()))?;
-        document
-            .save_to(&mut file)
-            .map_err(|e| format!("Cannot write {}: {e}", output.display()))?;
-        progress(0.98, "PDF yazılır...");
+        progress(0.80, language.progress_writing_pdf());
+        let mut file = File::create(output).map_err(|e| {
+            language.err_cannot_create(&output.display().to_string(), &e.to_string())
+        })?;
+        document.save_to(&mut file).map_err(|e| {
+            language.err_cannot_write_path(&output.display().to_string(), &e.to_string())
+        })?;
+        progress(0.98, language.progress_writing_pdf());
         Ok((self.images_seen, images_changed))
     }
 }
@@ -1492,7 +1534,15 @@ mod tests {
         document.trailer.set("Root", catalog_id);
         document.save(&input).unwrap();
 
-        let report = squeeze_file(&input, Some(&dir), &Options { target_mb: 1.0 }).unwrap();
+        let report = squeeze_file(
+            &input,
+            Some(&dir),
+            &Options {
+                target_mb: 1.0,
+                ..Options::default()
+            },
+        )
+        .unwrap();
         assert_eq!(report.images_seen, 1);
         assert_eq!(report.images_changed, 1);
         assert!(report.output_bytes < report.original_bytes);
@@ -1599,7 +1649,15 @@ mod tests {
             .unwrap();
         write_docx(&input, &png);
 
-        let report = squeeze_file(&input, Some(&dir), &Options { target_mb: 0.1 }).unwrap();
+        let report = squeeze_file(
+            &input,
+            Some(&dir),
+            &Options {
+                target_mb: 0.1,
+                ..Options::default()
+            },
+        )
+        .unwrap();
         assert!(report.output.is_file());
         assert_eq!(report.images_changed, 0);
         assert!(!report.under_target());
@@ -1648,7 +1706,15 @@ mod tests {
         let input = dir.join("photo.JPG");
         fs::write(&input, noisy_jpeg(900, 700, 96)).unwrap();
 
-        let report = squeeze_file(&input, Some(&dir), &Options { target_mb: 0.25 }).unwrap();
+        let report = squeeze_file(
+            &input,
+            Some(&dir),
+            &Options {
+                target_mb: 0.25,
+                ..Options::default()
+            },
+        )
+        .unwrap();
         assert_eq!(
             report.output.file_name().unwrap().to_str().unwrap(),
             "photo_1.JPG"

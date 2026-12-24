@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "../src/i18n.rs"]
+mod i18n;
 #[path = "../src/squeeze.rs"]
 mod squeeze;
 
@@ -19,7 +22,10 @@ fn main() {
     match squeeze::squeeze_file(
         &input,
         output_dir.as_deref(),
-        &squeeze::Options { target_mb },
+        &squeeze::Options {
+            target_mb,
+            ..squeeze::Options::default()
+        },
     ) {
         Ok(report) => {
             println!("{}", report.summary());
