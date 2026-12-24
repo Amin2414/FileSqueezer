@@ -228,7 +228,7 @@ struct Palette {
 }
 
 const ZOOM_PERCENTS: [u32; 4] = [90, 100, 110, 125];
-const SETTINGS_VERSION: u32 = 2;
+const SETTINGS_VERSION: u32 = 3;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct PersistedSettings {
@@ -238,12 +238,18 @@ struct PersistedSettings {
     language: Language,
     #[serde(default = "default_zoom_percent")]
     zoom_percent: u32,
+    #[serde(default = "default_target_mb")]
+    target_mb: f64,
     #[serde(default = "default_settings_version")]
     version: u32,
 }
 
 fn default_zoom_percent() -> u32 {
     100
+}
+
+fn default_target_mb() -> f64 {
+    squeeze::DEFAULT_TARGET_MB
 }
 
 fn default_settings_version() -> u32 {
@@ -256,6 +262,7 @@ impl Default for PersistedSettings {
             theme: Theme::Light,
             language: Language::Azerbaijani,
             zoom_percent: 100,
+            target_mb: default_target_mb(),
             version: SETTINGS_VERSION,
         }
     }
@@ -286,20 +293,29 @@ fn parse_settings(text: &str) -> PersistedSettings {
     if !ZOOM_PERCENTS.contains(&settings.zoom_percent) {
         settings.zoom_percent = 100;
     }
+    if !settings.target_mb.is_finite() || !(0.1..=100.0).contains(&settings.target_mb) {
+        settings.target_mb = default_target_mb();
+    }
     settings
 }
 
-fn save_settings(theme: Theme, language: Language, zoom_percent: u32) {
+fn save_settings(theme: Theme, language: Language, zoom_percent: u32, target_mb: f64) {
     let Some(path) = settings_path() else {
         return;
     };
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
+    let target_mb = if target_mb.is_finite() {
+        target_mb.clamp(0.1, 100.0)
+    } else {
+        default_target_mb()
+    };
     let settings = PersistedSettings {
         theme,
         language,
         zoom_percent,
+        target_mb,
         version: SETTINGS_VERSION,
     };
     if let Ok(text) = serde_json::to_string_pretty(&settings) {
@@ -687,6 +703,7 @@ struct FileSqueezerApp {
     update_downloading: bool,
     update_note: Option<String>,
     update_note_error: bool,
+    window_height: Option<f32>,
 }
 
 impl FileSqueezerApp {
@@ -698,7 +715,22 @@ impl FileSqueezerApp {
             .set_zoom_factor(settings.zoom_percent as f32 / 100.0);
         cc.egui_ctx.all_styles_mut(|style| {
             style.spacing.item_spacing = egui::vec2(5.0, 5.0);
-            style.spacing.button_padding = egui::vec2(8.0, 3.0);
+            style.spacing.button_padding = egui::vec2(8.0, 3.5);
+            style
+                .text_styles
+                .insert(egui::TextStyle::Small, egui::FontId::proportional(10.0));
+            style
+                .text_styles
+                .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
+            style
+                .text_styles
+                .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
+            style
+                .text_styles
+                .insert(egui::TextStyle::Heading, egui::FontId::proportional(19.0));
+            style
+                .text_styles
+                .insert(egui::TextStyle::Monospace, egui::FontId::monospace(14.0));
         });
         update::cleanup_downloads();
 
@@ -720,7 +752,7 @@ impl FileSqueezerApp {
             logo,
             queue: Vec::new(),
             output_dir: String::new(),
-            target_mb: squeeze::DEFAULT_TARGET_MB,
+            target_mb: settings.target_mb,
             busy: false,
             total: 0,
             finished: 0,
@@ -744,6 +776,7 @@ impl FileSqueezerApp {
             update_downloading: false,
             update_note: None,
             update_note_error: false,
+            window_height: None,
         };
         app.add_files(startup.files);
         if startup.auto_start {
@@ -751,6 +784,32 @@ impl FileSqueezerApp {
         }
         app.start_update_check();
         app
+    }
+
+    /// Match the native window height to its content: no empty space while
+    /// idle, and extra room for the progress bar and per-file process lines
+    /// while squeezing.
+    fn fit_window_height(&mut self, ctx: &egui::Context, content_height: f32) {
+        let current = ctx.input(|input| input.content_rect().size());
+        // 20 pt is the CentralPanel inner margin (10 pt top and bottom).
+        // `InnerSize` is in egui points and the window backend multiplies it
+        // by the current pixels-per-point (native scale and zoom), so the
+        // content height must not be scaled by the zoom factor here.
+        let fit = (content_height + 20.0).clamp(320.0, 900.0);
+        // While squeezing, only grow (or keep the current height) so the
+        // progress area does not jump around as files move between states;
+        // the window shrinks back to fit the result once the run finishes.
+        let desired = if self.busy { fit.max(current.y) } else { fit };
+        if (desired - current.y).abs() > 2.0 && self.window_height != Some(desired) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                current.x, desired,
+            )));
+            self.window_height = Some(desired);
+        }
+    }
+
+    fn save_current_settings(&self) {
+        save_settings(self.theme, self.language, self.zoom_percent, self.target_mb);
     }
 
     fn set_status(&mut self, status: Option<Status>, error: bool, warn: bool) {
@@ -1256,7 +1315,7 @@ impl FileSqueezerApp {
                     ui.painter().rect_filled(bar, 2, p.accent);
                     ui.label(
                         egui::RichText::new(title)
-                            .size(14.5)
+                            .size(15.5)
                             .strong()
                             .color(p.accent),
                     );
@@ -1370,9 +1429,9 @@ impl FileSqueezerApp {
                         ui.add(
                             egui::Image::new(egui::load::SizedTexture::new(
                                 logo_id,
-                                egui::vec2(38.0, 38.0),
+                                egui::vec2(39.0, 39.0),
                             ))
-                            .fit_to_exact_size(egui::vec2(38.0, 38.0)),
+                            .fit_to_exact_size(egui::vec2(39.0, 39.0)),
                         );
                         ui.add_space(3.0);
                     }
@@ -1380,7 +1439,7 @@ impl FileSqueezerApp {
                         ui.horizontal(|ui| {
                             ui.label(
                                 egui::RichText::new("FileSqueezer")
-                                    .size(21.0)
+                                    .size(22.0)
                                     .strong()
                                     .color(p.accent),
                             );
@@ -1483,7 +1542,7 @@ impl FileSqueezerApp {
             let mut remove_index: Option<usize> = None;
             egui::ScrollArea::vertical()
                 .id_salt("queue_scroll")
-                .max_height(150.0)
+                .max_height(if app.busy { 220.0 } else { 150.0 })
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     let count = app.queue.len();
@@ -1526,7 +1585,7 @@ impl FileSqueezerApp {
                                     ui.label(egui::RichText::new(badge).strong().color(color));
                                     ui.label(egui::RichText::new(name).strong());
                                     if item.state == ItemState::Running {
-                                        ui.add(egui::Spinner::new().size(14.0));
+                                        ui.add(egui::Spinner::new().size(15.0));
                                     }
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
@@ -1665,7 +1724,7 @@ impl FileSqueezerApp {
             let p = app.theme.palette();
             ui.horizontal(|ui| {
                 ui.label(language.output_folder_label());
-                let buttons = 205.0;
+                let buttons = 235.0;
                 let width = (ui.available_width() - buttons).max(80.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut app.output_dir)
@@ -1699,13 +1758,18 @@ impl FileSqueezerApp {
             });
             ui.horizontal_wrapped(|ui| {
                 ui.label(language.target_size_label());
-                ui.add_enabled(
-                    !app.busy,
-                    egui::DragValue::new(&mut app.target_mb)
-                        .range(0.1..=100.0)
-                        .speed(0.1)
-                        .suffix(" MB"),
-                );
+                if ui
+                    .add_enabled(
+                        !app.busy,
+                        egui::DragValue::new(&mut app.target_mb)
+                            .range(0.1..=100.0)
+                            .speed(0.1)
+                            .suffix(" MB"),
+                    )
+                    .changed()
+                {
+                    app.save_current_settings();
+                }
                 ui.label(egui::RichText::new(language.output_naming_hint()).small());
             });
             ui.label(
@@ -1773,7 +1837,7 @@ impl FileSqueezerApp {
                 ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new(language.settings_title())
-                            .size(17.0)
+                            .size(18.0)
                             .strong()
                             .color(p.accent),
                     );
@@ -1843,7 +1907,7 @@ impl FileSqueezerApp {
                                 .strong()
                                 .color(if selected { p.title } else { p.button_text }),
                         )
-                        .min_size(egui::vec2(ui.available_width(), 26.0)),
+                        .min_size(egui::vec2(ui.available_width(), 28.0)),
                     )
                     .clicked()
                     {
@@ -1902,12 +1966,12 @@ impl FileSqueezerApp {
         }
         if let Some(language) = new_language {
             self.language = language;
-            save_settings(self.theme, self.language, self.zoom_percent);
+            self.save_current_settings();
             ctx.request_repaint();
         }
         if let Some(theme) = new_theme {
             apply_theme(ctx, theme);
-            save_settings(self.theme, self.language, self.zoom_percent);
+            self.save_current_settings();
             ctx.request_repaint();
         }
         if let Some(percent) = new_zoom {
@@ -1926,7 +1990,7 @@ impl FileSqueezerApp {
             }
             self.zoom_percent = percent;
             ctx.set_zoom_factor(percent as f32 / 100.0);
-            save_settings(self.theme, self.language, self.zoom_percent);
+            self.save_current_settings();
             ctx.request_repaint();
         }
     }
@@ -1968,7 +2032,7 @@ impl eframe::App for FileSqueezerApp {
                     .inner_margin(egui::Margin::same(10)),
             )
             .show(ui, |ui| {
-                egui::ScrollArea::vertical()
+                let scroll = egui::ScrollArea::vertical()
                     .id_salt("main_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
@@ -1994,11 +2058,11 @@ impl eframe::App for FileSqueezerApp {
                             };
                             let button = egui::Button::new(
                                 egui::RichText::new(label)
-                                    .size(15.0)
+                                    .size(15.5)
                                     .strong()
                                     .color(egui::Color32::WHITE),
                             )
-                            .min_size(egui::vec2(145.0, 34.0));
+                            .min_size(egui::vec2(155.0, 36.0));
                             if show_button(
                                 ui,
                                 &p,
@@ -2021,11 +2085,11 @@ impl eframe::App for FileSqueezerApp {
                             };
                             let cancel_button = egui::Button::new(
                                 egui::RichText::new(cancel_label)
-                                    .size(15.0)
+                                    .size(15.5)
                                     .strong()
                                     .color(egui::Color32::WHITE),
                             )
-                            .min_size(egui::vec2(165.0, 34.0));
+                            .min_size(egui::vec2(175.0, 36.0));
                             if show_button(
                                 ui,
                                 &p,
@@ -2083,7 +2147,7 @@ impl eframe::App for FileSqueezerApp {
                                 egui::ProgressBar::new(overall)
                                     .animate(!cancelling)
                                     .fill(p.accent)
-                                    .desired_height(14.0),
+                                    .desired_height(15.0),
                             );
                         }
 
@@ -2153,6 +2217,7 @@ impl eframe::App for FileSqueezerApp {
                         ui.add_space(2.0);
                         self.update_status_line(ui);
                     });
+                self.fit_window_height(&ctx, scroll.content_size.y);
             });
 
         self.settings_window(&ctx);
@@ -2169,7 +2234,7 @@ impl eframe::App for FileSqueezerApp {
                 screen.center(),
                 egui::Align2::CENTER_CENTER,
                 language.drop_overlay(),
-                egui::FontId::proportional(26.0),
+                egui::FontId::proportional(27.0),
                 egui::Color32::WHITE,
             );
         }
@@ -2303,8 +2368,8 @@ fn main() -> eframe::Result<()> {
     let settings = load_settings();
     let zoom = settings.zoom_percent as f32 / 100.0;
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([640.0 * zoom, 620.0 * zoom])
-        .with_min_inner_size([500.0 * zoom, 470.0 * zoom])
+        .with_inner_size([640.0 * zoom, 520.0 * zoom])
+        .with_min_inner_size([500.0 * zoom, 320.0 * zoom])
         .with_title("FileSqueezer");
     if let Some(icon) = window_icon() {
         viewport = viewport.with_icon(icon);
@@ -2408,6 +2473,7 @@ mod tests {
             theme: Theme::Midnight,
             language: Language::Russian,
             zoom_percent: 110,
+            target_mb: 2.5,
             version: SETTINGS_VERSION,
         };
         let text = serde_json::to_string(&settings).unwrap();
@@ -2415,6 +2481,7 @@ mod tests {
         assert_eq!(parsed.theme, Theme::Midnight);
         assert_eq!(parsed.language, Language::Russian);
         assert_eq!(parsed.zoom_percent, 110);
+        assert_eq!(parsed.target_mb, 2.5);
         assert_eq!(
             Theme::ALL.map(|theme| theme.label(Language::Azerbaijani)),
             ["İşıqlı", "Qaranlıq", "Gecə yarısı"]
@@ -2430,23 +2497,26 @@ mod tests {
         let old: PersistedSettings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
         assert_eq!(old.zoom_percent, 100);
         assert_eq!(old.language, Language::Azerbaijani);
+        assert_eq!(old.target_mb, default_target_mb());
         let old_v1: PersistedSettings =
             serde_json::from_str(r#"{"theme":"midnight","zoom_percent":125,"version":1}"#).unwrap();
         assert_eq!(old_v1.theme, Theme::Midnight);
         assert_eq!(old_v1.zoom_percent, 125);
         assert_eq!(old_v1.language, Language::Azerbaijani);
-        let english: PersistedSettings =
-            serde_json::from_str(r#"{"theme":"light","language":"en","zoom_percent":90}"#).unwrap();
-        assert_eq!(english.language, Language::English);
-        let bom = "\u{feff}{\"theme\":\"midnight\",\"language\":\"ru\",\"zoom_percent\":125,\"version\":2}";
+        assert_eq!(old_v1.target_mb, default_target_mb());
+        let old_v2 =
+            parse_settings(r#"{"theme":"light","language":"en","zoom_percent":90,"version":2}"#);
+        assert_eq!(old_v2.language, Language::English);
+        assert_eq!(old_v2.target_mb, default_target_mb());
+        let bom = "\u{feff}{\"theme\":\"midnight\",\"language\":\"ru\",\"zoom_percent\":125,\"target_mb\":3.5,\"version\":3}";
         let with_bom = parse_settings(bom);
         assert_eq!(with_bom.theme, Theme::Midnight);
         assert_eq!(with_bom.language, Language::Russian);
         assert_eq!(with_bom.zoom_percent, 125);
-        assert_eq!(
-            parse_settings("\u{feff}{\"zoom_percent\":999}").zoom_percent,
-            100
-        );
+        assert_eq!(with_bom.target_mb, 3.5);
+        let invalid = parse_settings("{\"zoom_percent\":999,\"target_mb\":500}");
+        assert_eq!(invalid.zoom_percent, 100);
+        assert_eq!(invalid.target_mb, default_target_mb());
         let midnight = Theme::Midnight.palette();
         assert!(midnight.bg.r() < 20 && midnight.bg.b() > midnight.bg.r());
     }

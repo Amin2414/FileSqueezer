@@ -229,9 +229,13 @@ fn install(silent: bool) -> Result<(), String> {
         .map_err(|error| format!("{} yaradıla bilmədi: {error}", dir.display()))?;
 
     // Stop a previously running copy so its executable and the Explorer DLL
-    // are not locked while the files are replaced.
+    // are not locked while the files are replaced.  Explorer's packaged COM
+    // surrogate (dllhost.exe) can keep the old context-menu DLL loaded even
+    // when no FileSqueezer window is open, so stop that host as well.
     let _ = run_powershell(
-        "Get-Process -Name 'FileSqueezer' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 400",
+        r#"Get-Process -Name 'FileSqueezer' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue;
+Get-Process -Name 'dllhost' -ErrorAction SilentlyContinue | Where-Object { try { @($_.Modules).ModuleName -contains 'FileSqueezerExplorer.dll' } catch { $false } } | Stop-Process -Force -ErrorAction SilentlyContinue;
+Start-Sleep -Milliseconds 500"#,
     );
 
     extract_payload(&dir)?;
