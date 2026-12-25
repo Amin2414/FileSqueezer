@@ -171,7 +171,7 @@ fn compile_resources(
     Ok(res)
 }
 
-/// `0.3.7` becomes `0,3,7`; pre-release suffixes are dropped because the
+/// `0.3.8` becomes `0,3,8`; pre-release suffixes are dropped because the
 /// VERSIONINFO fields are numeric.
 fn version_quad() -> String {
     let version = env::var("CARGO_PKG_VERSION").unwrap_or_default();

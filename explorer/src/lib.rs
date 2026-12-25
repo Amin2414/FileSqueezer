@@ -84,6 +84,84 @@ const SUPPORTED_EXTENSIONS: &[&str] = &[
     "pdf",
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MenuLanguage {
+    Azerbaijani,
+    Russian,
+    English,
+}
+
+impl MenuLanguage {
+    fn from_settings(text: &str) -> Self {
+        let text = text.trim_start_matches('\u{feff}');
+        match json_string_field(text, "language").as_deref() {
+            Some("ru") => Self::Russian,
+            Some("en") => Self::English,
+            _ => Self::Azerbaijani,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Azerbaijani => "FileSqueezer ilə sıx",
+            Self::Russian => "Сжать с помощью FileSqueezer",
+            Self::English => "Squeeze with FileSqueezer",
+        }
+    }
+
+    fn tooltip(self) -> &'static str {
+        match self {
+            Self::Azerbaijani => "Office və PDF fayllarını 5 MB hədəfinə qədər sıx",
+            Self::Russian => "Сжать файлы Office и PDF до целевого размера 5 МБ",
+            Self::English => "Squeeze Office and PDF files to the 5 MB target",
+        }
+    }
+}
+
+/// Minimal exact-key string lookup for the flat settings JSON written by the
+/// app, so the shell extension stays dependency-free and works before the app
+/// has ever run or with its settings missing.
+fn json_string_field(text: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let key_start = text.find(&needle)?;
+    let rest = text[key_start + needle.len()..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    let mut chars = rest.strip_prefix('"')?.chars();
+    let mut value = String::new();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => return Some(value),
+            '\\' => {
+                let escaped = chars.next()?;
+                match escaped {
+                    '"' | '\\' | '/' => value.push(escaped),
+                    'b' => value.push('\u{0008}'),
+                    'f' => value.push('\u{000c}'),
+                    'n' => value.push('\n'),
+                    'r' => value.push('\r'),
+                    't' => value.push('\t'),
+                    _ => return None,
+                }
+            }
+            other => value.push(other),
+        }
+    }
+    None
+}
+
+fn current_menu_language() -> MenuLanguage {
+    let Some(base) = std::env::var_os("LOCALAPPDATA") else {
+        return MenuLanguage::Azerbaijani;
+    };
+    let path = PathBuf::from(base)
+        .join("FileSqueezer")
+        .join("settings.json");
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return MenuLanguage::Azerbaijani;
+    };
+    MenuLanguage::from_settings(&text)
+}
+
 static LIVE_OBJECTS: AtomicU32 = AtomicU32::new(0);
 
 #[repr(C)]
@@ -270,7 +348,7 @@ unsafe extern "system" fn command_get_title(
     if title.is_null() {
         return E_POINTER;
     }
-    match alloc_wide("FileSqueezer ilə sıx") {
+    match alloc_wide(current_menu_language().title()) {
         Some(value) => {
             *title = value;
             S_OK
@@ -322,7 +400,7 @@ unsafe extern "system" fn command_get_tooltip(
     if tooltip.is_null() {
         return E_POINTER;
     }
-    match alloc_wide("Office və PDF fayllarını 5 MB hədəfinə qədər sıx") {
+    match alloc_wide(current_menu_language().tooltip()) {
         Some(value) => {
             *tooltip = value;
             S_OK
@@ -619,7 +697,7 @@ mod tests {
                 }
                 String::from_utf16_lossy(std::slice::from_raw_parts(title, len))
             };
-            assert_eq!(text, "FileSqueezer ilə sıx");
+            assert_eq!(text, current_menu_language().title());
             release_task_memory(title as *mut c_void);
 
             let mut icon: *mut u16 = std::ptr::null_mut();
@@ -659,6 +737,54 @@ mod tests {
             assert_eq!(factory_release(factory), 0);
             assert_eq!(DllCanUnloadNow(), S_OK);
         }
+    }
+
+    #[test]
+    fn context_menu_text_follows_settings_language() {
+        assert_eq!(
+            MenuLanguage::from_settings(r#"{"theme":"light","language":"az"}"#),
+            MenuLanguage::Azerbaijani
+        );
+        assert_eq!(
+            MenuLanguage::from_settings(r#"{"theme":"light","language":"ru"}"#),
+            MenuLanguage::Russian
+        );
+        assert_eq!(
+            MenuLanguage::from_settings(r#"{"theme":"light","language":"en"}"#),
+            MenuLanguage::English
+        );
+        assert_eq!(
+            MenuLanguage::from_settings(
+                "\u{feff}{\n  \"theme\": \"midnight\",\n  \"language\": \"ru\",\n  \"zoom_percent\": 100\n}"
+            ),
+            MenuLanguage::Russian
+        );
+        assert_eq!(
+            MenuLanguage::from_settings(r#"{"theme":"midnight"}"#),
+            MenuLanguage::Azerbaijani
+        );
+        assert_eq!(
+            MenuLanguage::from_settings(r#"{"language":"xx"}"#),
+            MenuLanguage::Azerbaijani
+        );
+        assert_eq!(MenuLanguage::Azerbaijani.title(), "FileSqueezer ilə sıx");
+        assert_eq!(
+            MenuLanguage::Russian.title(),
+            "Сжать с помощью FileSqueezer"
+        );
+        assert_eq!(MenuLanguage::English.title(), "Squeeze with FileSqueezer");
+        assert_eq!(
+            MenuLanguage::Azerbaijani.tooltip(),
+            "Office və PDF fayllarını 5 MB hədəfinə qədər sıx"
+        );
+        assert_eq!(
+            MenuLanguage::Russian.tooltip(),
+            "Сжать файлы Office и PDF до целевого размера 5 МБ"
+        );
+        assert_eq!(
+            MenuLanguage::English.tooltip(),
+            "Squeeze Office and PDF files to the 5 MB target"
+        );
     }
 
     #[test]

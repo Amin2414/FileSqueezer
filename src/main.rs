@@ -691,6 +691,7 @@ struct FileSqueezerApp {
     language: Language,
     zoom_percent: u32,
     settings_open: bool,
+    settings_closing: bool,
     settings_rect: Option<egui::Rect>,
     settings_button_rect: Option<egui::Rect>,
     created_folder_after_run: Option<PathBuf>,
@@ -764,6 +765,7 @@ impl FileSqueezerApp {
             language: settings.language,
             zoom_percent: settings.zoom_percent,
             settings_open: false,
+            settings_closing: false,
             settings_rect: None,
             settings_button_rect: None,
             created_folder_after_run: None,
@@ -1463,7 +1465,7 @@ impl FileSqueezerApp {
                                     .on_hover_text(language.appearance_tooltip());
                                     self.settings_button_rect = Some(response.rect);
                                     if response.clicked() {
-                                        self.settings_open = !self.settings_open;
+                                        self.toggle_settings();
                                     }
                                 },
                             );
@@ -1805,13 +1807,34 @@ impl FileSqueezerApp {
         {
             return;
         }
-        self.settings_open = false;
+        self.start_closing_settings();
+    }
+
+    fn start_closing_settings(&mut self) {
+        if self.settings_open {
+            self.settings_open = false;
+            self.settings_closing = true;
+        }
+    }
+
+    fn toggle_settings(&mut self) {
+        if self.settings_open {
+            self.start_closing_settings();
+        } else {
+            self.settings_open = true;
+            self.settings_closing = false;
+        }
     }
 
     fn settings_window(&mut self, ctx: &egui::Context) {
-        if !self.settings_open {
+        if !self.settings_open && !self.settings_closing {
             return;
         }
+        let interactive = self.settings_open;
+        // `Window::open(false)` keeps rendering the window while egui fades it
+        // out over the normal animation time, matching the fade-in when it is
+        // first shown.  We stop calling it once egui reports it fully faded.
+        let mut window_open = interactive;
         let p = self.theme.palette();
         let language = self.language;
         let previous_zoom = self.zoom_percent;
@@ -1826,6 +1849,9 @@ impl FileSqueezerApp {
             .corner_radius(10)
             .inner_margin(egui::Margin::same(12));
         let window = egui::Window::new(language.settings_title())
+            .id(egui::Id::unique("filesqueezer-settings-window"))
+            .open(&mut window_open)
+            .fade_out(true)
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
@@ -1853,6 +1879,7 @@ impl FileSqueezerApp {
                             ),
                         )
                         .clicked()
+                            && interactive
                         {
                             close = true;
                         }
@@ -1881,6 +1908,7 @@ impl FileSqueezerApp {
                             ),
                         )
                         .clicked()
+                            && interactive
                         {
                             self.language = candidate;
                             new_language = Some(candidate);
@@ -1910,6 +1938,7 @@ impl FileSqueezerApp {
                         .min_size(egui::vec2(ui.available_width(), 28.0)),
                     )
                     .clicked()
+                        && interactive
                     {
                         self.theme = theme;
                         new_theme = Some(theme);
@@ -1945,6 +1974,7 @@ impl FileSqueezerApp {
                             })),
                         )
                         .clicked()
+                            && interactive
                         {
                             self.zoom_percent = percent;
                             new_zoom = Some(percent);
@@ -1958,11 +1988,16 @@ impl FileSqueezerApp {
                         .color(p.weak_text),
                 );
             });
-        if let Some(inner) = &window {
-            self.settings_rect = Some(inner.response.rect);
+        match &window {
+            Some(inner) => self.settings_rect = Some(inner.response.rect),
+            None if self.settings_closing && !self.settings_open => {
+                self.settings_closing = false;
+                self.settings_rect = None;
+            }
+            None => {}
         }
         if close {
-            self.settings_open = false;
+            self.start_closing_settings();
         }
         if let Some(language) = new_language {
             self.language = language;
