@@ -1,6 +1,6 @@
 [package]
 name = "filesqueezer-setup"
-version = "0.3.8"
+version = "0.3.9"
 edition = "2021"
 description = "FileSqueezer installer and uninstaller"
 license = "MIT"

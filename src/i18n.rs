@@ -254,6 +254,43 @@ impl Language {
         }
     }
 
+    pub fn squeeze_started_combined(self, count: usize, target_mb: &str) -> String {
+        match self {
+            Language::Azerbaijani => {
+                format!("{count} fayl birlikdə {target_mb} MB ümumi hədəfə sıxılır...")
+            }
+            Language::Russian => format!(
+                "Выполняется сжатие файлов до общего целевого размера {target_mb} МБ (всего: {count})..."
+            ),
+            Language::English => format!(
+                "Squeezing {} toward the combined {target_mb} MB target...",
+                en_files(count)
+            ),
+        }
+    }
+
+    pub fn finished_combined_success(self, total: &str, target: &str) -> String {
+        tr!(
+            self,
+            "Sıxma tamamlandı. Nəticələrin ümumi ölçüsü {total} — {target} hədəfinə sığır.",
+            "Сжатие завершено. Общий размер результатов — {total}, что укладывается в целевой размер {target}.",
+            "Squeezing finished. The combined result is {total}, within the {target} target."
+        )
+        .replace("{total}", total)
+        .replace("{target}", target)
+    }
+
+    pub fn finished_combined_below_target(self, total: &str, target: &str) -> String {
+        tr!(
+            self,
+            "Sıxma tamamlandı. Nəticələrin ümumi ölçüsü {total}; {target} hədəfinə çatmaq mümkün olmadı, mümkün olan ən kiçik nəticələr yazıldı.",
+            "Сжатие завершено. Общий размер результатов — {total}; достичь целевого размера {target} не удалось, сохранены наименьшие возможные результаты.",
+            "Squeezing finished. The combined result is {total}; the {target} target could not be reached, so the smallest possible results were saved."
+        )
+        .replace("{total}", total)
+        .replace("{target}", target)
+    }
+
     pub fn cancelling(self) -> &'static str {
         tr!(self, "Ləğv edilir...", "Отмена...", "Cancelling...")
     }
@@ -610,18 +647,27 @@ impl Language {
         )
     }
 
+    pub fn combined_limit_hint(self) -> &'static str {
+        tr!(
+            self,
+            "Bütün faylların nəticələri birlikdə göstərilən həcm həddinə sıxılır.",
+            "Результаты всех файлов вместе сжимаются до указанного лимита объёма.",
+            "All files' results are squeezed together to fit the selected volume limit."
+        )
+    }
+
     // ---- Header, main actions and settings -------------------------------------
 
     pub fn appearance(self) -> &'static str {
-        tr!(self, "Görünüş", "Оформление", "Appearance")
+        tr!(self, "Ayarlar", "Настройки", "Settings")
     }
 
     pub fn appearance_tooltip(self) -> &'static str {
         tr!(
             self,
-            "Mövzu, dil və interfeys ölçüsü ayarları",
-            "Настройки темы, языка и масштаба интерфейса",
-            "Theme, language and interface scale settings"
+            "Mövzu, dil, miqyas, PNG və həcm limiti ayarları",
+            "Настройки темы, языка, масштаба, PNG и лимита объёма",
+            "Theme, language, scale, PNG and volume limit settings"
         )
     }
 
@@ -651,12 +697,7 @@ impl Language {
     }
 
     pub fn settings_title(self) -> &'static str {
-        tr!(
-            self,
-            "Görünüş ayarları",
-            "Настройки оформления",
-            "Appearance settings"
-        )
+        tr!(self, "Ayarlar", "Настройки", "Settings")
     }
 
     pub fn close(self) -> &'static str {
@@ -677,6 +718,89 @@ impl Language {
             "İnterfeys ölçüsü",
             "Масштаб интерфейса",
             "Interface scale"
+        )
+    }
+
+    pub fn png_section(self) -> &'static str {
+        tr!(self, "PNG şəkilləri", "Изображения PNG", "PNG images")
+    }
+
+    pub fn png_mode_auto(self) -> &'static str {
+        tr!(self, "Avtomatik", "Автоматически", "Automatic")
+    }
+
+    pub fn png_mode_always(self) -> &'static str {
+        tr!(self, "Həmişə JPEG", "Всегда JPEG", "Always JPEG")
+    }
+
+    pub fn png_mode_keep(self) -> &'static str {
+        tr!(self, "PNG saxla", "Сохранять PNG", "Keep PNG")
+    }
+
+    pub fn png_mode_auto_description(self) -> &'static str {
+        tr!(
+            self,
+            "Limitə çatmaq üçün lazım olduqda şəffaf olmayan PNG/BMP şəkilləri JPEG-ə çevrilir; mümkün olduqda orijinal PNG keyfiyyəti saxlanılır.",
+            "Если для достижения лимита это необходимо, непрозрачные изображения PNG/BMP переводятся в JPEG; когда возможно, исходное качество PNG сохраняется.",
+            "Opaque PNG/BMP pictures are converted to JPEG when needed to reach the limit; the original PNG quality is kept whenever possible."
+        )
+    }
+
+    pub fn png_mode_always_description(self) -> &'static str {
+        tr!(
+            self,
+            "Şəffaf olmayan PNG/BMP şəkilləri kiçilirsə, həmişə JPEG-ə çevrilir.",
+            "Непрозрачные изображения PNG/BMP всегда переводятся в JPEG, если это уменьшает размер.",
+            "Opaque PNG/BMP pictures are always converted to JPEG when that makes them smaller."
+        )
+    }
+
+    pub fn png_mode_keep_description(self) -> &'static str {
+        tr!(
+            self,
+            "PNG/BMP şəkilləri JPEG-ə çevrilmir; yalnız itkisiz sıxılır və lazım gələrsə ölçüsü kiçildilir.",
+            "Изображения PNG/BMP не переводятся в JPEG; они только сжимаются без потерь и при необходимости уменьшаются.",
+            "PNG/BMP pictures are never converted to JPEG; they are only recompressed losslessly and resized when needed."
+        )
+    }
+
+    pub fn limit_mode_section(self) -> &'static str {
+        tr!(self, "Həcm limiti", "Лимит объёма", "Volume limit")
+    }
+
+    pub fn limit_mode_per_file(self) -> &'static str {
+        tr!(
+            self,
+            "Hər fayl ayrıca",
+            "Каждый файл отдельно",
+            "Each file separately"
+        )
+    }
+
+    pub fn limit_mode_combined(self) -> &'static str {
+        tr!(
+            self,
+            "Bütün fayllar birlikdə",
+            "Все файлы вместе",
+            "All files combined"
+        )
+    }
+
+    pub fn limit_mode_per_file_description(self) -> &'static str {
+        tr!(
+            self,
+            "Hər fayl özü hədəf ölçüsünə qədər sıxılır.",
+            "Каждый файл сжимается до целевого размера отдельно.",
+            "Each file is squeezed to the target on its own."
+        )
+    }
+
+    pub fn limit_mode_combined_description(self) -> &'static str {
+        tr!(
+            self,
+            "Bütün seçilmiş faylların nəticələrinin ümumi ölçüsü hədəf ölçüsünə qədər sıxılır.",
+            "Общий размер результатов всех выбранных файлов сжимается до целевого размера.",
+            "The combined size of all selected files' results is squeezed to the target."
         )
     }
 

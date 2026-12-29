@@ -12,7 +12,7 @@
   <Identity
     Name="FileSqueezer.ContextMenu"
     Publisher="CN=Amin Ismayilov"
-    Version="0.3.8.0"
+    Version="0.3.9.0"
     ProcessorArchitecture="neutral" />
 
   <Properties>

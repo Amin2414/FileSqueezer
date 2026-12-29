@@ -227,8 +227,51 @@ struct Palette {
     selection: egui::Color32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+enum LimitMode {
+    #[default]
+    #[serde(rename = "per_file")]
+    PerFile,
+    #[serde(rename = "combined")]
+    Combined,
+}
+
+impl LimitMode {
+    const ALL: [LimitMode; 2] = [LimitMode::PerFile, LimitMode::Combined];
+
+    fn label(self, language: Language) -> &'static str {
+        match self {
+            LimitMode::PerFile => language.limit_mode_per_file(),
+            LimitMode::Combined => language.limit_mode_combined(),
+        }
+    }
+
+    fn description(self, language: Language) -> &'static str {
+        match self {
+            LimitMode::PerFile => language.limit_mode_per_file_description(),
+            LimitMode::Combined => language.limit_mode_combined_description(),
+        }
+    }
+}
+
+fn png_mode_label(mode: squeeze::PngConversion, language: Language) -> &'static str {
+    match mode {
+        squeeze::PngConversion::Auto => language.png_mode_auto(),
+        squeeze::PngConversion::Always => language.png_mode_always(),
+        squeeze::PngConversion::Keep => language.png_mode_keep(),
+    }
+}
+
+fn png_mode_description(mode: squeeze::PngConversion, language: Language) -> &'static str {
+    match mode {
+        squeeze::PngConversion::Auto => language.png_mode_auto_description(),
+        squeeze::PngConversion::Always => language.png_mode_always_description(),
+        squeeze::PngConversion::Keep => language.png_mode_keep_description(),
+    }
+}
+
 const ZOOM_PERCENTS: [u32; 4] = [90, 100, 110, 125];
-const SETTINGS_VERSION: u32 = 3;
+const SETTINGS_VERSION: u32 = 4;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct PersistedSettings {
@@ -240,6 +283,10 @@ struct PersistedSettings {
     zoom_percent: u32,
     #[serde(default = "default_target_mb")]
     target_mb: f64,
+    #[serde(default)]
+    png_conversion: squeeze::PngConversion,
+    #[serde(default)]
+    limit_mode: LimitMode,
     #[serde(default = "default_settings_version")]
     version: u32,
 }
@@ -263,6 +310,8 @@ impl Default for PersistedSettings {
             language: Language::Azerbaijani,
             zoom_percent: 100,
             target_mb: default_target_mb(),
+            png_conversion: squeeze::PngConversion::Auto,
+            limit_mode: LimitMode::PerFile,
             version: SETTINGS_VERSION,
         }
     }
@@ -289,17 +338,58 @@ fn load_settings() -> PersistedSettings {
 fn parse_settings(text: &str) -> PersistedSettings {
     // Notepad and PowerShell can write a UTF-8 BOM; serde_json rejects it.
     let text = text.trim_start_matches('\u{feff}');
-    let mut settings: PersistedSettings = serde_json::from_str(text).unwrap_or_default();
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return PersistedSettings::default();
+    };
+    let Some(object) = value.as_object() else {
+        return PersistedSettings::default();
+    };
+    let read = |key: &str| object.get(key);
+    // Read each field on its own so one unknown or damaged value (for
+    // example a setting written by a newer build) never discards the rest.
+    let mut settings = PersistedSettings {
+        theme: read("theme")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default(),
+        language: read("language")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default(),
+        zoom_percent: read("zoom_percent")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|value| u32::try_from(value).ok())
+            .unwrap_or(100),
+        target_mb: read("target_mb")
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or_else(default_target_mb),
+        png_conversion: read("png_conversion")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default(),
+        limit_mode: read("limit_mode")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default(),
+        version: read("version")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|value| u32::try_from(value).ok())
+            .unwrap_or(SETTINGS_VERSION),
+    };
     if !ZOOM_PERCENTS.contains(&settings.zoom_percent) {
         settings.zoom_percent = 100;
     }
     if !settings.target_mb.is_finite() || !(0.1..=100.0).contains(&settings.target_mb) {
         settings.target_mb = default_target_mb();
     }
+    settings.version = SETTINGS_VERSION;
     settings
 }
 
-fn save_settings(theme: Theme, language: Language, zoom_percent: u32, target_mb: f64) {
+fn save_settings(
+    theme: Theme,
+    language: Language,
+    zoom_percent: u32,
+    target_mb: f64,
+    png_conversion: squeeze::PngConversion,
+    limit_mode: LimitMode,
+) {
     let Some(path) = settings_path() else {
         return;
     };
@@ -316,6 +406,8 @@ fn save_settings(theme: Theme, language: Language, zoom_percent: u32, target_mb:
         language,
         zoom_percent,
         target_mb,
+        png_conversion,
+        limit_mode,
         version: SETTINGS_VERSION,
     };
     if let Ok(text) = serde_json::to_string_pretty(&settings) {
@@ -615,16 +707,33 @@ struct Startup {
 enum Status {
     Text(String),
     FilesAdded(usize),
-    Unsupported { names: String, multiple: bool },
-    MissingFiles { multiple: bool },
+    Unsupported {
+        names: String,
+        multiple: bool,
+    },
+    MissingFiles {
+        multiple: bool,
+    },
     AddFilesFirst,
     SelectExistingOutputDir,
-    RunStarted { count: usize, target_mb: String },
+    RunStarted {
+        count: usize,
+        target_mb: String,
+        combined: bool,
+    },
     CancellingCurrent,
     RunFailed(usize),
     RunBelowTarget(usize),
     RunSuccess(usize),
-    RunCancelled { done: usize, pending: usize },
+    RunCombined {
+        total_bytes: u64,
+        target_bytes: u64,
+        reached: bool,
+    },
+    RunCancelled {
+        done: usize,
+        pending: usize,
+    },
 }
 
 impl Status {
@@ -640,11 +749,34 @@ impl Status {
             Status::MissingFiles { multiple } => language.missing_files(*multiple),
             Status::AddFilesFirst => language.add_files_first().to_string(),
             Status::SelectExistingOutputDir => language.select_existing_output_dir().to_string(),
-            Status::RunStarted { count, target_mb } => language.squeeze_started(*count, target_mb),
+            Status::RunStarted {
+                count,
+                target_mb,
+                combined,
+            } => {
+                if *combined {
+                    language.squeeze_started_combined(*count, target_mb)
+                } else {
+                    language.squeeze_started(*count, target_mb)
+                }
+            }
             Status::CancellingCurrent => language.cancelling_current().to_string(),
             Status::RunFailed(count) => language.failed_files(*count),
             Status::RunBelowTarget(count) => language.finished_below_target(*count),
             Status::RunSuccess(count) => language.finished_success(*count),
+            Status::RunCombined {
+                total_bytes,
+                target_bytes,
+                reached,
+            } => {
+                let total = squeeze::format_bytes(*total_bytes);
+                let target = squeeze::format_bytes(*target_bytes);
+                if *reached {
+                    language.finished_combined_success(&total, &target)
+                } else {
+                    language.finished_combined_below_target(&total, &target)
+                }
+            }
             Status::RunCancelled { done, pending } => language.cancelled_status(*done, *pending),
         }
     }
@@ -672,6 +804,178 @@ fn parse_startup() -> Startup {
     Startup { files, auto_start }
 }
 
+/// Splits `total` bytes across `weights` proportionally, keeping the sum exact
+/// and giving every entry at least one byte when `total` allows it.
+fn proportional_budgets(weights: &[u64], total: u64) -> Vec<u64> {
+    let count = weights.len();
+    if count == 0 {
+        return Vec::new();
+    }
+    let adjusted: Vec<u64> = weights.iter().map(|&weight| weight.max(1)).collect();
+    let sum_weights: u128 = adjusted.iter().map(|&weight| weight as u128).sum();
+    let total = total.max(1);
+    let total_u = total as u128;
+    let mut budgets = vec![0u64; count];
+    let mut remainder_parts: Vec<(u128, usize)> = Vec::with_capacity(count);
+    let mut used = 0u128;
+    for (index, &weight) in adjusted.iter().enumerate() {
+        let share = total_u * weight as u128;
+        let floor = share / sum_weights;
+        budgets[index] = floor as u64;
+        used += floor;
+        remainder_parts.push((share % sum_weights, index));
+    }
+    let mut remainder = total_u.saturating_sub(used) as u64;
+    remainder_parts.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    for (_, index) in remainder_parts {
+        if remainder == 0 {
+            break;
+        }
+        budgets[index] = budgets[index].saturating_add(1);
+        remainder -= 1;
+    }
+    if total >= count as u64 {
+        for index in 0..count {
+            if budgets[index] == 0 {
+                if let Some((donor, _)) = budgets
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, &value)| value > 1)
+                    .max_by_key(|(_, &value)| value)
+                {
+                    budgets[donor] -= 1;
+                    budgets[index] = 1;
+                }
+            }
+        }
+    } else {
+        for budget in &mut budgets {
+            *budget = 1;
+        }
+    }
+    budgets
+}
+
+/// Computes the next budget round for the combined multi-file limit. Returns
+/// `None` when the combined target is already met or cannot shrink further.
+fn combined_next_budgets(
+    budgets: &[u64],
+    weights: &[u64],
+    reports: &[Option<Result<squeeze::Report, String>>],
+    target: u64,
+) -> Option<Vec<u64>> {
+    let mut total_output = 0u128;
+    let mut fixed_output = 0u128;
+    let mut flexible: Vec<usize> = Vec::new();
+    for (index, report) in reports.iter().enumerate() {
+        let Some(Ok(report)) = report else {
+            continue;
+        };
+        total_output += report.output_bytes as u128;
+        if report.output_bytes > budgets[index] {
+            fixed_output += report.output_bytes as u128;
+        } else {
+            flexible.push(index);
+        }
+    }
+    if total_output <= target as u128 || flexible.is_empty() {
+        return None;
+    }
+    let fixed = fixed_output.min(u128::from(target)) as u64;
+    let remaining = target.saturating_sub(fixed);
+    let flex_weights: Vec<u64> = flexible
+        .iter()
+        .map(|&index| weights.get(index).copied().unwrap_or(1))
+        .collect();
+    let new_flex = if remaining < flexible.len() as u64 {
+        vec![1u64; flexible.len()]
+    } else {
+        proportional_budgets(&flex_weights, remaining)
+    };
+    let mut next = budgets.to_vec();
+    let mut changed = false;
+    for (slot, &index) in flexible.iter().enumerate() {
+        let budget = new_flex[slot].max(1);
+        if next[index] != budget {
+            next[index] = budget;
+            changed = true;
+        }
+    }
+    changed.then_some(next)
+}
+
+fn run_combined_queue(
+    jobs: &[(usize, PathBuf)],
+    output_dir: Option<&Path>,
+    options: &squeeze::Options,
+    target_bytes: u64,
+    cancel_flag: &Arc<AtomicBool>,
+    tx: &Sender<Msg>,
+    ctx: &egui::Context,
+) -> bool {
+    let weights: Vec<u64> = jobs
+        .iter()
+        .map(|(_, path)| {
+            std::fs::metadata(path)
+                .map(|meta| meta.len().max(1))
+                .unwrap_or(1)
+        })
+        .collect();
+    let mut budgets = proportional_budgets(&weights, target_bytes.max(1));
+    let mut reports: Vec<Option<Result<squeeze::Report, String>>> = vec![None; jobs.len()];
+    let mut last_budget: Vec<Option<u64>> = vec![None; jobs.len()];
+    let max_rounds = jobs.len().saturating_add(4).max(4);
+    for _ in 0..max_rounds {
+        for index in 0..jobs.len() {
+            if cancel_flag.load(Ordering::SeqCst) {
+                return true;
+            }
+            if last_budget[index] == Some(budgets[index]) && reports[index].is_some() {
+                continue;
+            }
+            if let Some(Ok(previous)) = reports[index].take() {
+                let _ = std::fs::remove_file(&previous.output);
+            }
+            let (queue_index, path) = &jobs[index];
+            let _ = tx.send(Msg::ItemStarted(*queue_index));
+            ctx.request_repaint();
+            let progress_tx = tx.clone();
+            let progress_ctx = ctx.clone();
+            let progress = |fraction: f32, label: &str| {
+                let _ = progress_tx.send(Msg::Progress {
+                    fraction,
+                    label: label.to_string(),
+                });
+                progress_ctx.request_repaint();
+            };
+            let is_cancelled = || cancel_flag.load(Ordering::SeqCst);
+            let result = squeeze::squeeze_file_to_budget_with_progress(
+                path,
+                output_dir,
+                options,
+                budgets[index],
+                &progress,
+                &is_cancelled,
+            );
+            let cancelled = matches!(&result, Err(error) if squeeze::is_cancelled_error(error));
+            if !cancelled {
+                last_budget[index] = Some(budgets[index]);
+            }
+            reports[index] = Some(result.clone());
+            let _ = tx.send(Msg::ItemDone(*queue_index, result));
+            ctx.request_repaint();
+            if cancelled {
+                return true;
+            }
+        }
+        match combined_next_budgets(&budgets, &weights, &reports, target_bytes) {
+            Some(next) => budgets = next,
+            None => break,
+        }
+    }
+    false
+}
+
 struct FileSqueezerApp {
     ctx: egui::Context,
     tx: Sender<Msg>,
@@ -680,6 +984,9 @@ struct FileSqueezerApp {
     queue: Vec<QueueItem>,
     output_dir: String,
     target_mb: f64,
+    png_conversion: squeeze::PngConversion,
+    limit_mode: LimitMode,
+    run_combined_target: Option<u64>,
     busy: bool,
     total: usize,
     finished: usize,
@@ -754,6 +1061,9 @@ impl FileSqueezerApp {
             queue: Vec::new(),
             output_dir: String::new(),
             target_mb: settings.target_mb,
+            png_conversion: settings.png_conversion,
+            limit_mode: settings.limit_mode,
+            run_combined_target: None,
             busy: false,
             total: 0,
             finished: 0,
@@ -797,7 +1107,17 @@ impl FileSqueezerApp {
         // `InnerSize` is in egui points and the window backend multiplies it
         // by the current pixels-per-point (native scale and zoom), so the
         // content height must not be scaled by the zoom factor here.
-        let fit = (content_height + 20.0).clamp(320.0, 900.0);
+        // While the settings panel is visible, reserve enough height for it
+        // (plus a small margin) so its lower selectors are never clipped; the
+        // window returns to the compact content height after the panel fades.
+        let settings_height = if self.settings_open || self.settings_closing {
+            self.settings_rect.map_or(0.0, |rect| rect.height() + 24.0)
+        } else {
+            0.0
+        };
+        let fit = (content_height + 20.0)
+            .max(settings_height)
+            .clamp(320.0, 900.0);
         // While squeezing, only grow (or keep the current height) so the
         // progress area does not jump around as files move between states;
         // the window shrinks back to fit the result once the run finishes.
@@ -811,7 +1131,14 @@ impl FileSqueezerApp {
     }
 
     fn save_current_settings(&self) {
-        save_settings(self.theme, self.language, self.zoom_percent, self.target_mb);
+        save_settings(
+            self.theme,
+            self.language,
+            self.zoom_percent,
+            self.target_mb,
+            self.png_conversion,
+            self.limit_mode,
+        );
     }
 
     fn set_status(&mut self, status: Option<Status>, error: bool, warn: bool) {
@@ -927,16 +1254,18 @@ impl FileSqueezerApp {
             }
         };
 
+        let combined_mode = self.limit_mode == LimitMode::Combined;
         let mut jobs: Vec<(usize, PathBuf)> = Vec::new();
-        for (index, item) in self.queue.iter().enumerate() {
-            if item.state == ItemState::Pending {
-                jobs.push((index, item.path.clone()));
+        if !combined_mode {
+            for (index, item) in self.queue.iter().enumerate() {
+                if item.state == ItemState::Pending {
+                    jobs.push((index, item.path.clone()));
+                }
             }
         }
-        if jobs.is_empty() {
-            // Every item already finished: run the whole queue again. The
-            // outputs get fresh `_2`, `_3`, ... suffixes and nothing is
-            // overwritten.
+        if combined_mode || jobs.is_empty() {
+            // Combined limit always squeezes the whole queue together, and a
+            // fully finished queue runs again with fresh `_2`, `_3`, ... names.
             for item in &mut self.queue {
                 item.state = ItemState::Pending;
                 item.report = None;
@@ -986,7 +1315,14 @@ impl FileSqueezerApp {
         let options = squeeze::Options {
             target_mb: self.target_mb,
             language: self.language,
+            png_conversion: self.png_conversion,
         };
+        let combined_target = if combined_mode {
+            Some(squeeze::target_bytes_for_mb(options.target_mb))
+        } else {
+            None
+        };
+        self.run_combined_target = combined_target;
         self.busy = true;
         self.total = jobs.len();
         self.finished = 0;
@@ -998,6 +1334,7 @@ impl FileSqueezerApp {
             Some(Status::RunStarted {
                 count: jobs.len(),
                 target_mb: format!("{:.1}", options.target_mb),
+                combined: combined_mode,
             }),
             false,
             false,
@@ -1006,39 +1343,51 @@ impl FileSqueezerApp {
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
             let mut stopped_early = false;
-            for (index, path) in jobs {
-                if cancel_flag.load(Ordering::SeqCst) {
-                    stopped_early = true;
-                    break;
-                }
-                let _ = tx.send(Msg::ItemStarted(index));
-                ctx.request_repaint();
-                let progress_tx = tx.clone();
-                let progress_ctx = ctx.clone();
-                let progress = |fraction: f32, label: &str| {
-                    let _ = progress_tx.send(Msg::Progress {
-                        fraction,
-                        label: label.to_string(),
-                    });
-                    progress_ctx.request_repaint();
-                };
-                let is_cancelled = || cancel_flag.load(Ordering::SeqCst);
-                let result = squeeze::squeeze_file_with_progress(
-                    &path,
+            if let Some(target_bytes) = combined_target {
+                stopped_early = run_combined_queue(
+                    &jobs,
                     output_dir.as_deref(),
                     &options,
-                    &progress,
-                    &is_cancelled,
+                    target_bytes,
+                    &cancel_flag,
+                    &tx,
+                    &ctx,
                 );
-                let was_cancelled = matches!(
-                    &result,
-                    Err(error) if squeeze::is_cancelled_error(error)
-                );
-                let _ = tx.send(Msg::ItemDone(index, result));
-                ctx.request_repaint();
-                if was_cancelled {
-                    stopped_early = true;
-                    break;
+            } else {
+                for (index, path) in jobs {
+                    if cancel_flag.load(Ordering::SeqCst) {
+                        stopped_early = true;
+                        break;
+                    }
+                    let _ = tx.send(Msg::ItemStarted(index));
+                    ctx.request_repaint();
+                    let progress_tx = tx.clone();
+                    let progress_ctx = ctx.clone();
+                    let progress = |fraction: f32, label: &str| {
+                        let _ = progress_tx.send(Msg::Progress {
+                            fraction,
+                            label: label.to_string(),
+                        });
+                        progress_ctx.request_repaint();
+                    };
+                    let is_cancelled = || cancel_flag.load(Ordering::SeqCst);
+                    let result = squeeze::squeeze_file_with_progress(
+                        &path,
+                        output_dir.as_deref(),
+                        &options,
+                        &progress,
+                        &is_cancelled,
+                    );
+                    let was_cancelled = matches!(
+                        &result,
+                        Err(error) if squeeze::is_cancelled_error(error)
+                    );
+                    let _ = tx.send(Msg::ItemDone(index, result));
+                    ctx.request_repaint();
+                    if was_cancelled {
+                        stopped_early = true;
+                        break;
+                    }
                 }
             }
             let _ = tx.send(Msg::AllDone {
@@ -1139,7 +1488,12 @@ impl FileSqueezerApp {
             match message {
                 Msg::ItemStarted(index) => {
                     if let Some(item) = self.queue.get_mut(index) {
+                        if matches!(item.state, ItemState::Done | ItemState::Failed) {
+                            self.finished = self.finished.saturating_sub(1);
+                        }
                         item.state = ItemState::Running;
+                        item.report = None;
+                        item.error = None;
                         item.progress_label = self.language.starting().to_string();
                         let name = item
                             .path
@@ -1233,20 +1587,44 @@ impl FileSqueezerApp {
                         .iter()
                         .filter(|item| item.state == ItemState::Done)
                         .count();
-                    let below_target = self
-                        .queue
-                        .iter()
-                        .filter(|item| {
-                            item.state == ItemState::Done
-                                && item
-                                    .report
-                                    .as_ref()
-                                    .map(|report| !report.under_target())
-                                    .unwrap_or(false)
-                        })
-                        .count();
                     let shown = result_location(&self.queue, created_folder);
-                    self.finish_run_status(failures, below_target, successes);
+                    if failures > 0 {
+                        self.finish_run_status(failures, 0, successes);
+                    } else if let Some(target_bytes) = self.run_combined_target {
+                        if successes > 0 {
+                            let total_bytes = self
+                                .queue
+                                .iter()
+                                .filter(|item| item.state == ItemState::Done)
+                                .filter_map(|item| item.report.as_ref())
+                                .map(|report| report.output_bytes)
+                                .sum::<u64>();
+                            let reached = total_bytes <= target_bytes;
+                            self.set_status(
+                                Some(Status::RunCombined {
+                                    total_bytes,
+                                    target_bytes,
+                                    reached,
+                                }),
+                                false,
+                                !reached,
+                            );
+                        }
+                    } else {
+                        let below_target = self
+                            .queue
+                            .iter()
+                            .filter(|item| {
+                                item.state == ItemState::Done
+                                    && item
+                                        .report
+                                        .as_ref()
+                                        .map(|report| !report.under_target())
+                                        .unwrap_or(false)
+                            })
+                            .count();
+                        self.finish_run_status(0, below_target, successes);
+                    }
                     self.append_result_location(shown);
                 }
                 Msg::UpdateChecked(result) => {
@@ -1488,6 +1866,20 @@ impl FileSqueezerApp {
         self.card(ui, card_title, |app, ui| {
             let language = app.language;
             let p = app.theme.palette();
+            let combined_mode = app.run_combined_target.is_some();
+            let combined_under = match app.run_combined_target {
+                Some(target) => {
+                    let total: u64 = app
+                        .queue
+                        .iter()
+                        .filter(|item| item.state == ItemState::Done)
+                        .filter_map(|item| item.report.as_ref())
+                        .map(|report| report.output_bytes)
+                        .sum();
+                    total <= target
+                }
+                None => true,
+            };
             ui.horizontal_wrapped(|ui| {
                 if normal_button(
                     ui,
@@ -1571,11 +1963,14 @@ impl FileSqueezerApp {
                                         ),
                                         ItemState::Running => (language.badge_running(), p.running),
                                         ItemState::Done => {
-                                            let reached = item
-                                                .report
-                                                .as_ref()
-                                                .map(|report| report.under_target())
-                                                .unwrap_or(false);
+                                            let reached = if combined_mode {
+                                                combined_under
+                                            } else {
+                                                item.report
+                                                    .as_ref()
+                                                    .map(|report| report.under_target())
+                                                    .unwrap_or(false)
+                                            };
                                             if reached {
                                                 (language.badge_done(), p.success)
                                             } else {
@@ -1630,20 +2025,22 @@ impl FileSqueezerApp {
                                 match item.state {
                                     ItemState::Done => {
                                         if let Some(report) = &item.report {
-                                            let outcome = if report.under_target() {
+                                            let reached = if combined_mode {
+                                                combined_under
+                                            } else {
+                                                report.under_target()
+                                            };
+                                            let outcome = if reached {
                                                 language.outcome_reached().to_string()
                                             } else {
                                                 language.outcome_below_target().to_string()
                                             };
-                                            let quality_label = if squeeze::is_image(&item.path) {
-                                                if squeeze::extension(&item.path) == "png" {
+                                            let quality_label =
+                                                if squeeze::extension(&report.output) == "png" {
                                                     language.png_reencoded().to_string()
                                                 } else {
                                                     language.jpeg_quality(report.quality)
-                                                }
-                                            } else {
-                                                language.jpeg_quality(report.quality)
-                                            };
+                                                };
                                             ui.label(
                                                 egui::RichText::new(language.result_summary(
                                                     &squeeze::format_bytes(report.original_bytes),
@@ -1779,6 +2176,13 @@ impl FileSqueezerApp {
                     .small()
                     .weak(),
             );
+            if app.limit_mode == LimitMode::Combined {
+                ui.label(
+                    egui::RichText::new(language.combined_limit_hint())
+                        .small()
+                        .weak(),
+                );
+            }
         });
     }
 
@@ -1842,6 +2246,8 @@ impl FileSqueezerApp {
         let mut new_theme: Option<Theme> = None;
         let mut new_language: Option<Language> = None;
         let mut new_zoom: Option<u32> = None;
+        let mut new_png_conversion: Option<squeeze::PngConversion> = None;
+        let mut new_limit_mode: Option<LimitMode> = None;
         let busy = self.busy;
         let window_frame = egui::Frame::window(&ctx.global_style())
             .fill(p.card_fill)
@@ -1924,32 +2330,34 @@ impl FileSqueezerApp {
                         .color(p.accent),
                 );
                 ui.add_space(2.0);
-                for theme in Theme::ALL {
-                    let selected = self.theme == theme;
-                    if selectable_button(
-                        ui,
-                        &p,
-                        selected,
-                        egui::Button::new(
-                            egui::RichText::new(theme.label(language))
-                                .strong()
-                                .color(if selected { p.title } else { p.button_text }),
+                ui.horizontal_wrapped(|ui| {
+                    for theme in Theme::ALL {
+                        let selected = self.theme == theme;
+                        if show_button(
+                            ui,
+                            &p,
+                            true,
+                            Some(selected),
+                            ButtonEmphasis::Normal,
+                            egui::Button::new(
+                                egui::RichText::new(theme.label(language))
+                                    .strong()
+                                    .color(if selected { p.title } else { p.button_text }),
+                            ),
                         )
-                        .min_size(egui::vec2(ui.available_width(), 28.0)),
-                    )
-                    .clicked()
-                        && interactive
-                    {
-                        self.theme = theme;
-                        new_theme = Some(theme);
+                        .clicked()
+                            && interactive
+                        {
+                            self.theme = theme;
+                            new_theme = Some(theme);
+                        }
                     }
-                    ui.label(
-                        egui::RichText::new(theme.description(language))
-                            .small()
-                            .color(p.weak_text),
-                    );
-                    ui.add_space(2.0);
-                }
+                });
+                ui.label(
+                    egui::RichText::new(self.theme.description(language))
+                        .small()
+                        .color(p.weak_text),
+                );
                 ui.add_space(2.0);
                 ui.separator();
                 ui.add_space(4.0);
@@ -1981,6 +2389,84 @@ impl FileSqueezerApp {
                         }
                     }
                 });
+                ui.add_space(2.0);
+                ui.separator();
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(language.png_section())
+                        .strong()
+                        .color(p.accent),
+                );
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    for mode in [
+                        squeeze::PngConversion::Auto,
+                        squeeze::PngConversion::Always,
+                        squeeze::PngConversion::Keep,
+                    ] {
+                        let selected = self.png_conversion == mode;
+                        if show_button(
+                            ui,
+                            &p,
+                            !busy,
+                            Some(selected),
+                            ButtonEmphasis::Normal,
+                            egui::Button::new(
+                                egui::RichText::new(png_mode_label(mode, language))
+                                    .strong()
+                                    .color(if selected { p.title } else { p.button_text }),
+                            ),
+                        )
+                        .clicked()
+                            && interactive
+                        {
+                            self.png_conversion = mode;
+                            new_png_conversion = Some(mode);
+                        }
+                    }
+                });
+                ui.label(
+                    egui::RichText::new(png_mode_description(self.png_conversion, language))
+                        .small()
+                        .color(p.weak_text),
+                );
+                ui.add_space(2.0);
+                ui.separator();
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(language.limit_mode_section())
+                        .strong()
+                        .color(p.accent),
+                );
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    for mode in LimitMode::ALL {
+                        let selected = self.limit_mode == mode;
+                        if show_button(
+                            ui,
+                            &p,
+                            !busy,
+                            Some(selected),
+                            ButtonEmphasis::Normal,
+                            egui::Button::new(
+                                egui::RichText::new(mode.label(language))
+                                    .strong()
+                                    .color(if selected { p.title } else { p.button_text }),
+                            ),
+                        )
+                        .clicked()
+                            && interactive
+                        {
+                            self.limit_mode = mode;
+                            new_limit_mode = Some(mode);
+                        }
+                    }
+                });
+                ui.label(
+                    egui::RichText::new(self.limit_mode.description(language))
+                        .small()
+                        .color(p.weak_text),
+                );
                 ui.add_space(4.0);
                 ui.label(
                     egui::RichText::new(language.settings_saved_note())
@@ -2028,6 +2514,16 @@ impl FileSqueezerApp {
             self.save_current_settings();
             ctx.request_repaint();
         }
+        if let Some(mode) = new_png_conversion {
+            self.png_conversion = mode;
+            self.save_current_settings();
+            ctx.request_repaint();
+        }
+        if let Some(mode) = new_limit_mode {
+            self.limit_mode = mode;
+            self.save_current_settings();
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -2060,6 +2556,7 @@ impl eframe::App for FileSqueezerApp {
         let p = self.theme.palette();
         let language = self.language;
         let bg = p.bg;
+        let mut content_height = 0.0;
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
@@ -2252,10 +2749,11 @@ impl eframe::App for FileSqueezerApp {
                         ui.add_space(2.0);
                         self.update_status_line(ui);
                     });
-                self.fit_window_height(&ctx, scroll.content_size.y);
+                content_height = scroll.content_size.y;
             });
 
         self.settings_window(&ctx);
+        self.fit_window_height(&ctx, content_height);
 
         let hovering = ctx.input(|input| !input.raw.hovered_files.is_empty());
         if hovering {
@@ -2509,6 +3007,8 @@ mod tests {
             language: Language::Russian,
             zoom_percent: 110,
             target_mb: 2.5,
+            png_conversion: squeeze::PngConversion::Keep,
+            limit_mode: LimitMode::Combined,
             version: SETTINGS_VERSION,
         };
         let text = serde_json::to_string(&settings).unwrap();
@@ -2517,6 +3017,9 @@ mod tests {
         assert_eq!(parsed.language, Language::Russian);
         assert_eq!(parsed.zoom_percent, 110);
         assert_eq!(parsed.target_mb, 2.5);
+        assert_eq!(parsed.png_conversion, squeeze::PngConversion::Keep);
+        assert_eq!(parsed.limit_mode, LimitMode::Combined);
+        assert_eq!(parsed.version, 4);
         assert_eq!(
             Theme::ALL.map(|theme| theme.label(Language::Azerbaijani)),
             ["İşıqlı", "Qaranlıq", "Gecə yarısı"]
@@ -2533,25 +3036,55 @@ mod tests {
         assert_eq!(old.zoom_percent, 100);
         assert_eq!(old.language, Language::Azerbaijani);
         assert_eq!(old.target_mb, default_target_mb());
+        assert_eq!(old.png_conversion, squeeze::PngConversion::Auto);
+        assert_eq!(old.limit_mode, LimitMode::PerFile);
         let old_v1: PersistedSettings =
             serde_json::from_str(r#"{"theme":"midnight","zoom_percent":125,"version":1}"#).unwrap();
         assert_eq!(old_v1.theme, Theme::Midnight);
         assert_eq!(old_v1.zoom_percent, 125);
         assert_eq!(old_v1.language, Language::Azerbaijani);
         assert_eq!(old_v1.target_mb, default_target_mb());
+        assert_eq!(old_v1.png_conversion, squeeze::PngConversion::Auto);
+        assert_eq!(old_v1.limit_mode, LimitMode::PerFile);
         let old_v2 =
             parse_settings(r#"{"theme":"light","language":"en","zoom_percent":90,"version":2}"#);
         assert_eq!(old_v2.language, Language::English);
         assert_eq!(old_v2.target_mb, default_target_mb());
+        assert_eq!(old_v2.png_conversion, squeeze::PngConversion::Auto);
+        assert_eq!(old_v2.limit_mode, LimitMode::PerFile);
         let bom = "\u{feff}{\"theme\":\"midnight\",\"language\":\"ru\",\"zoom_percent\":125,\"target_mb\":3.5,\"version\":3}";
         let with_bom = parse_settings(bom);
         assert_eq!(with_bom.theme, Theme::Midnight);
         assert_eq!(with_bom.language, Language::Russian);
         assert_eq!(with_bom.zoom_percent, 125);
         assert_eq!(with_bom.target_mb, 3.5);
+        assert_eq!(with_bom.png_conversion, squeeze::PngConversion::Auto);
+        assert_eq!(with_bom.limit_mode, LimitMode::PerFile);
+        let v4 = parse_settings(
+            r#"{"theme":"light","language":"en","zoom_percent":100,"target_mb":5.0,"png_conversion":"always","limit_mode":"combined","version":4}"#,
+        );
+        assert_eq!(v4.png_conversion, squeeze::PngConversion::Always);
+        assert_eq!(v4.limit_mode, LimitMode::Combined);
+        // The Explorer command reads "language":"xx" from the JSON text; new
+        // fields must keep the compact language entry intact.
+        assert!(text.contains("\"language\":\"ru\""));
+        assert_eq!(v4.language, Language::English);
         let invalid = parse_settings("{\"zoom_percent\":999,\"target_mb\":500}");
         assert_eq!(invalid.zoom_percent, 100);
         assert_eq!(invalid.target_mb, default_target_mb());
+        let partly_invalid = parse_settings(
+            r#"{"theme":"midnight","language":"ru","zoom_percent":125,"target_mb":2.5,"png_conversion":"bogus","limit_mode":"bogus","version":4}"#,
+        );
+        assert_eq!(partly_invalid.theme, Theme::Midnight);
+        assert_eq!(partly_invalid.language, Language::Russian);
+        assert_eq!(partly_invalid.zoom_percent, 125);
+        assert_eq!(partly_invalid.target_mb, 2.5);
+        assert_eq!(partly_invalid.png_conversion, squeeze::PngConversion::Auto);
+        assert_eq!(partly_invalid.limit_mode, LimitMode::PerFile);
+        let not_json = parse_settings("not json at all");
+        assert_eq!(not_json.language, Language::Azerbaijani);
+        assert_eq!(not_json.limit_mode, LimitMode::PerFile);
+        assert_eq!(not_json.png_conversion, squeeze::PngConversion::Auto);
         let midnight = Theme::Midnight.palette();
         assert!(midnight.bg.r() < 20 && midnight.bg.b() > midnight.bg.r());
     }
@@ -2583,5 +3116,164 @@ mod tests {
         let back = resized * (100.0 / 90.0);
         assert!((back.x - 640.0).abs() < 0.01);
         assert!((back.y - 620.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn proportional_budgets_keep_exact_total_and_minimums() {
+        let budgets = proportional_budgets(&[100, 300, 600], 1000);
+        assert_eq!(budgets, vec![100, 300, 600]);
+        let uneven = proportional_budgets(&[1, 1, 1], 100);
+        assert_eq!(uneven.iter().sum::<u64>(), 100);
+        assert!(uneven.iter().all(|&value| value >= 1));
+        let tiny = proportional_budgets(&[1000, 1, 1], 10);
+        assert_eq!(tiny.iter().sum::<u64>(), 10);
+        assert!(tiny.iter().all(|&value| value >= 1));
+        let fewer_than_files = proportional_budgets(&[1, 2, 3], 2);
+        assert!(fewer_than_files.iter().all(|&value| value == 1));
+    }
+
+    #[test]
+    fn combined_budgets_rebalance_to_cover_unreachable_files() {
+        let weights = vec![1_000_000u64, 1_000_000, 1_000_000];
+        let budgets = vec![2_000_000u64, 2_000_000, 2_000_000];
+        let report = |bytes: u64| squeeze::Report {
+            input: PathBuf::from("in"),
+            output: PathBuf::from("out"),
+            original_bytes: 10_000_000,
+            output_bytes: bytes,
+            target_bytes: 0,
+            images_seen: 1,
+            images_changed: 1,
+            quality: 92,
+            max_dimension: None,
+        };
+        // The first file could not get below 3 MB (over its 2 MB budget), so
+        // the other two must share the remaining 3 MB (about 1.5 MB each).
+        let reports = vec![
+            Some(Ok(report(3_000_000))),
+            Some(Ok(report(1_800_000))),
+            Some(Ok(report(1_800_000))),
+        ];
+        let next = combined_next_budgets(&budgets, &weights, &reports, 6_000_000).unwrap();
+        assert_eq!(next[0], budgets[0]);
+        assert!(next[1] < budgets[1] && next[2] < budgets[2]);
+        assert!(next[1] + next[2] <= 3_000_000);
+        let met = vec![
+            Some(Ok(report(1_000_000))),
+            Some(Ok(report(1_500_000))),
+            Some(Ok(report(1_500_000))),
+        ];
+        assert!(combined_next_budgets(&budgets, &weights, &met, 6_000_000).is_none());
+    }
+
+    #[test]
+    fn combined_queue_meets_the_total_target_across_files() {
+        use image::ImageEncoder;
+        let dir = temp_dir("combined-queue");
+        let mut paths = Vec::new();
+        for (index, name) in ["a.png", "b.png"].into_iter().enumerate() {
+            let path = dir.join(name);
+            let mut image = image::RgbImage::new(420, 320);
+            let mut state = 0x1357_9bdfu32 ^ (index as u32 * 97);
+            for (x, y, pixel) in image.enumerate_pixels_mut() {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = (state >> 16) as u8;
+                *pixel = image::Rgb([
+                    noise.wrapping_add(x as u8),
+                    noise.wrapping_add(y as u8),
+                    noise.wrapping_add((x ^ y) as u8),
+                ]);
+            }
+            let mut bytes = Vec::new();
+            image::codecs::png::PngEncoder::new(&mut bytes)
+                .write_image(image.as_raw(), 420, 320, image::ExtendedColorType::Rgb8)
+                .unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+            paths.push(path);
+        }
+        let jobs: Vec<(usize, PathBuf)> = paths
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(index, path)| (index, path))
+            .collect();
+        let (tx, rx) = channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let ctx = egui::Context::default();
+        let options = squeeze::Options::default();
+        let target = 140_000u64;
+        let cancelled = run_combined_queue(&jobs, Some(&dir), &options, target, &cancel, &tx, &ctx);
+        assert!(!cancelled);
+        let mut reports: Vec<Option<squeeze::Report>> = vec![None; jobs.len()];
+        while let Ok(message) = rx.try_recv() {
+            match message {
+                Msg::ItemDone(index, Ok(report)) => reports[index] = Some(report),
+                Msg::ItemDone(index, Err(error)) => {
+                    panic!("combined item {index} failed: {error}")
+                }
+                _ => {}
+            }
+        }
+        let reports: Vec<squeeze::Report> = reports
+            .into_iter()
+            .map(|report| report.expect("every combined item finishes"))
+            .collect();
+        let total: u64 = reports.iter().map(|report| report.output_bytes).sum();
+        assert!(total <= target, "combined result {total} exceeds {target}");
+        for report in &reports {
+            assert!(report.output.is_file());
+            assert_eq!(
+                std::fs::metadata(&report.output).unwrap().len(),
+                report.output_bytes
+            );
+        }
+        // Only the two originals and the two final outputs remain; every
+        // intermediate result from an earlier allocation round was replaced.
+        let entries = std::fs::read_dir(&dir).unwrap().count();
+        assert_eq!(entries, 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn localized_new_settings_strings_exist_in_all_languages() {
+        for language in Language::ALL {
+            for text in [
+                language.png_section(),
+                language.png_mode_auto(),
+                language.png_mode_always(),
+                language.png_mode_keep(),
+                language.png_mode_auto_description(),
+                language.png_mode_always_description(),
+                language.png_mode_keep_description(),
+                language.limit_mode_section(),
+                language.limit_mode_per_file(),
+                language.limit_mode_combined(),
+                language.limit_mode_per_file_description(),
+                language.limit_mode_combined_description(),
+                language.combined_limit_hint(),
+            ] {
+                assert!(!text.trim().is_empty());
+            }
+            for mode in LimitMode::ALL {
+                assert!(!mode.label(language).is_empty());
+                assert!(!mode.description(language).is_empty());
+            }
+            assert!(!language.squeeze_started_combined(2, "5.0").is_empty());
+            assert!(!language
+                .finished_combined_success("4.50 MB", "5.00 MB")
+                .is_empty());
+            assert!(!language
+                .finished_combined_below_target("6.00 MB", "5.00 MB")
+                .is_empty());
+        }
+        assert!(Language::Azerbaijani
+            .squeeze_started_combined(3, "5.0")
+            .contains("birlikdə"));
+        assert!(Language::Russian
+            .squeeze_started_combined(3, "5.0")
+            .contains("общего"));
+        assert!(Language::English
+            .finished_combined_success("4.50 MB", "5.00 MB")
+            .contains("combined"));
     }
 }
